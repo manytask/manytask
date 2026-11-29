@@ -19,6 +19,10 @@ class CourseStatus(Enum):
     DORESHKA = "doreshka"
     FINISHED = "finished"
 
+    @property
+    def registration_closed(self) -> bool:
+        return self in (CourseStatus.CREATED, CourseStatus.HIDDEN, CourseStatus.FINISHED)
+
 
 def get_current_time(tz: ZoneInfo = DEFAULT_TIMEZONE) -> datetime:
     return datetime.now(tz=tz)

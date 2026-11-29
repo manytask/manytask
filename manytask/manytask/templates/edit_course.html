@@ -10,7 +10,11 @@
 <div class="container mt-4">
     <h2>Edit Course: {{ course.course_name }}</h2>
     <div class="d-flex flex-wrap gap-2 mb-4">
-        <a href="{{ url_for('course.create_project', course_name=course.course_name) }}" class="btn btn-outline-primary">Course registration</a>
+        {% if course.status.registration_closed %}
+            <button type="button" class="btn btn-outline-secondary" disabled>Registration closed</button>
+        {% else %}
+            <a href="{{ url_for('course.create_project', course_name=course.course_name) }}" class="btn btn-outline-primary">Course registration</a>
+        {% endif %}
         <a href="{{ url_for('root.index') }}" class="btn btn-outline-secondary">Back to courses list</a>
     </div>
     {% if error_message %}
@@ -249,7 +253,9 @@
                 {% else %}
                 <div class="alert alert-info" id="grantCourseAdminEmpty" role="status">
                     No eligible users. Users must be enrolled on this course and must not already have course admin rights.
-                    <a href="{{ url_for('course.create_project', course_name=course.course_name) }}">Course registration</a>
+                    {% if not course.status.registration_closed %}
+                        <a href="{{ url_for('course.create_project', course_name=course.course_name) }}">Course registration</a>
+                    {% endif %}
                 </div>
                 {% endif %}
                 <div id="grantCourseAdminError" class="alert alert-danger d-none" role="alert"></div>
