@@ -134,9 +134,8 @@ structure:
 copy of the task statement harms nobody. And `add.py` is deliberately absent from every list — that
 is what makes it the student's to edit.
 
-> The [course template](03_course_template.md) omits `test_public.py` from `public_patterns`. It
-> gets away with it because its private tests are the ones that produce the score, so a tampered
-> public test cannot inflate a grade. If any part of your score comes from public tests, list them.
+> The [course template](03_course_template.md) uses `test_public.*` in `public_patterns` to restore
+> the public test drivers for each supported language from the course reference during grading.
 
 ## Rules for writing patterns
 

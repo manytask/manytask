@@ -3,6 +3,9 @@ version: 1
 default_parameters:
   run_testing: true
   timeout: 30
+  allow_change: []
+  public_test_command: "python -I -m pytest -p no:cov test_public.py"
+  test_command: "python -I -m pytest -p no:cov test_private.py"
 
 structure:
   ignore_patterns:
@@ -13,13 +16,19 @@ structure:
     - ".venv"
     - ".*_cache"
     - "*.pyc"
+    - ".DS_Store"
+    - "export"
+    - "build"
+    - "output"
+    # Release tooling belongs to the teacher checkout only.
+    - ".releaser-ci.yml"
+    - "base.docker"
+    - "testenv.docker"
+    - "deploy.sh"
 
-  # Precedence in checker's exporter: public > private > other.
-  # `copy_other=True` during public export already copies normal files,
-  # so public_patterns only needs the dotfiles students/grading require.
-  # NEVER use "*" here: Path.match("*") matches dotfiles too, which makes
-  # every file public and silently disables private_patterns (leaking
-  # test_private.py and .releaser-ci.yml into the public repo).
+  # Publish the course metadata and restore the test scaffolding from the
+  # reference during grading. Public patterns take precedence over private ones,
+  # so a broad pattern such as "*" would expose the hidden tests.
   public_patterns:
     - ".gitignore"
     - ".gitlab-ci.yml"
@@ -28,17 +37,12 @@ structure:
     - ".task.yml"       # one task named after its folder
     - ".tasks.yml"      # several named tasks sharing a folder
     - ".group.yml"      # per-group structure (checker/course.py)
+    - "test_public.*"
+    - "conftest.py"
 
-  # Dotfiles are private by default (".*"), so any future secret an
-  # teacher drops in (.env, .secret, ...) stays out of the public repo
-  # unless explicitly allow-listed above.
-  #
-  # "*private*" hides every language's hidden tests in one rule — test_private.py,
-  # test_private.cpp, test_private.go, test_private.rs, test_private.sh — so adding
-  # a new language needs no change here. (Gold solutions like add.py / add.cpp stay
-  # private via the `templates: search` export strategy below, not this list.)
-  # NEVER widen this to "*": Path.match("*") also matches dotfiles, which would
-  # flip every file public and silently leak the private tests.
+  # Keep hidden tests and dotfiles out of the public export. Solution files and
+  # their .template counterparts stay outside both lists so export can publish
+  # the templates as editable starter files.
   private_patterns:
     - ".*"
     - "*private*"
@@ -46,48 +50,55 @@ structure:
 export:
   destination: https://gitlab.manytask.org/sandbox/public
   default_branch: main
-  commit_message: "chore(auto): export new tasks"
+  commit_message: "chore(auto): export course materials"
   templates: search
 
 testing:
   changes_detection: last_commit_changes
+  skip_unchanged_tasks: allow_change
 
+  # Each task lists its editable files in .task.yml. Language groups can
+  # override the commands without replacing the shared pipeline.
   tasks_pipeline:
+    - name: "Collect student files"
+      run_if: ${{ parameters.run_testing }}
+      run: "copy_files"
+      args:
+        source_dir: "${{ global.repo_dir }}/${{ task.task_sub_path }}"
+        target_dir: "${{ global.temp_dir }}/${{ task.task_sub_path }}"
+        patterns: ${{ parameters.allow_change }}
+        ignore_patterns: []
+
     - name: "Run public tests"
       run_if: ${{ parameters.run_testing }}
-      fail: fast
-      run: "run_pytest"
-      register_output: public_tests
+      run: "run_script"
       args:
-        origin: "${{ global.temp_dir }}"
-        target: "${{ task.task_sub_path }}/test_public.py"
+        origin: "${{ global.temp_dir }}/${{ task.task_sub_path }}"
+        script: ${{ parameters.public_test_command }}
         timeout: ${{ parameters.timeout }}
+        env_whitelist: &test_environment [PATH, HOME, TMPDIR, GO111MODULE, GOCACHE, GOPATH]
 
     - name: "Run private tests"
       run_if: ${{ parameters.run_testing }}
-      fail: fast
-      run: "run_pytest"
-      register_output: private_tests
+      run: "run_script"
       args:
-        origin: "${{ global.temp_dir }}"
-        target: "${{ task.task_sub_path }}/test_private.py"
+        origin: "${{ global.temp_dir }}/${{ task.task_sub_path }}"
+        script: ${{ parameters.test_command }}
         timeout: ${{ parameters.timeout }}
-        report_percentage: true
+        env_whitelist: *test_environment
 
-  # report_pipeline reports the score back to the Manytask web app.
-  # It requires the MANYTASK_TOKEN env var (set as a CI/CD secret variable
-  # in your private repository) and is only meant to run inside CI.
-  # Uncomment after configuring the secret AND choosing a working report_url.
-  # See README.md -> "Required CI/CD variables".
+  # Uncomment after configuring the MANYTASK_TOKEN CI variable and setting the
+  # URL for your course. Successful tasks earn full credit before the server
+  # applies the deadline policy.
   #
   # report_pipeline:
-  #   - name: "Report score to manytask"
+  #   - name: "Report score to Manytask"
+  #     run_if: ${{ parameters.run_testing }}
   #     run: "report_score_manytask"
   #     args:
-  #       origin: "${{ global.temp_dir }}"
-  #       username: ${{ env.GITLAB_USER_LOGIN }}
+  #       username: ${{ env.get("GITLAB_USER_LOGIN", "") }}
   #       task_name: ${{ task.task_name }}
-  #       score: ${{ outputs.private_tests.percentage }}
-  #       report_url: https://app.manytask.org
-  #       report_token: ${{ env.MANYTASK_TOKEN }}
+  #       score: 1.0
+  #       report_url: https://app.manytask.org/api/sandbox/report
+  #       report_token: ${{ env.get("MANYTASK_TOKEN", "") }}
   #       check_deadline: true
