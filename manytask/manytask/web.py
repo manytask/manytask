@@ -482,6 +482,10 @@ def create_project(course_name: str) -> ResponseReturnValue:
     if existing_enrollment_redirect is not None:
         return existing_enrollment_redirect
 
+    if course.status.registration_closed:
+        flash("Registration is closed for this course.", "course_registration_closed")
+        abort(redirect(url_for("root.index")))
+
     def render_create_project(error_message: str | None = None) -> str:
         return render_template(
             "create_project.html",
