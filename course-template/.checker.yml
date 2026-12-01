@@ -85,17 +85,20 @@ testing:
         timeout: ${{ parameters.timeout }}
         report_percentage: true
 
-  # Optional GitLab score reporting. Enable this block in the private checkout
-  # before building the reference image. Set the course's /report endpoint and
-  # provide MANYTASK_TOKEN to the grading job. See README.md.
-  #
-  # report_pipeline:
-  #   - name: "Report score to manytask"
-  #     run: "report_score_manytask"
-  #     args:
-  #       username: ${{ env.get("GITLAB_USER_LOGIN", "") | tojson }}
-  #       task_name: ${{ task.task_name }}
-  #       score: ${{ outputs.private_tests.percentage }}
-  #       report_url: https://app.manytask.org/api/sandbox/report
-  #       report_token: ${{ env.get("MANYTASK_TOKEN", "") | tojson }}
-  #       check_deadline: true
+  # GitLab grading reports passing tasks when the course token is available.
+  # Set the course's /report endpoint before building the reference image.
+  report_pipeline:
+    - name: "Report score to manytask"
+      run: "report_score_manytask"
+      run_if: >-
+        ${{ env.get("GITLAB_CI") == "true"
+            and env.get("GITLAB_USER_LOGIN", "") != ""
+            and env.get("MANYTASK_TOKEN", "") != "" }}
+      args:
+        username: ${{ env.get("GITLAB_USER_LOGIN", "") | tojson }}
+        task_name: ${{ task.task_name }}
+        # A passing task earns its configured points before deadline adjustments.
+        score: null
+        report_url: https://app.manytask.org/api/sandbox/report
+        report_token: ${{ env.get("MANYTASK_TOKEN", "") | tojson }}
+        check_deadline: true

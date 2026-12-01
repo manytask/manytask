@@ -1,6 +1,6 @@
 # CI pipeline executed in the STUDENT public repository.
-# Runs the checker against each student's submission. Score reporting can be
-# configured in the private course configuration.
+# Runs the checker against each student's submission and reports scores
+# when the course token is available.
 
 stages:
   - grade
@@ -32,8 +32,8 @@ grade:
   # as a group CI/CD variable holding a deploy/group token with read_registry
   # scope on sandbox/private (see README.md).
   #
-  # To report scores, configure the report_pipeline in the private reference
-  # and provide the course token to the grading environment.
+  # Set the course endpoint in the private reference and provide
+  # MANYTASK_TOKEN to this job to report scores.
   image: "$TESTENV_IMAGE"
   stage: grade
   rules:
