@@ -1,4 +1,4 @@
-# Reusable course checker/toolchain image for GitLab and SourceCraft.
+# Reusable course checker/toolchain image.
 
 FROM alpine:3.20
 

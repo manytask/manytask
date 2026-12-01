@@ -96,7 +96,14 @@ repository created separately, add the course token as `MANYTASK_TOKEN` there.
 |---|---|---|
 | `GITLAB_API_TOKEN` | Assignment project access token with `write_repository` and permission to push the export branch | `checker export --commit` push to the assignment repository |
 | `DOCKER_AUTH_CONFIG` | Docker auth JSON for a token with `read_registry` + `write_registry` | pull and publish release images when job credentials lack access |
-| `MANYTASK_TOKEN` | course token from your Manytask admin panel | report scores and deploy `.manytask.yml` |
+| `MANYTASK_TOKEN` | course token from your Manytask admin panel | deploy `.manytask.yml` and optionally report scores |
+
+To enable score reporting, uncomment `report_pipeline` in the private
+`.checker.yml`, set `report_url` to the registered course's full endpoint
+(`https://<manytask-host>/api/<course-name>/report`), and rebuild the testenv
+image. The grading job reads the pipeline from that image and needs the course
+token in its environment. A job that exposes this token to student-controlled
+code also gives that code access to course-level API operations.
 
 The private pipeline builds images with **rootless BuildKit**. Registry authentication
 uses `DOCKER_AUTH_CONFIG` first, then `REGISTRY_USERNAME` / `REGISTRY_PASSWORD`, then

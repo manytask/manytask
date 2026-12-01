@@ -87,16 +87,14 @@ testing:
         timeout: ${{ parameters.timeout }}
         report_percentage: true
 
-  # Optional GitLab score reporting. The reference image supplies this pipeline.
-  # See README.md before providing a token to the student job. For SourceCraft,
-  # keep the template's grading container offline and configure score reporting
-  # in a grading environment that isolates credentials from student execution.
+  # Optional GitLab score reporting. Enable this block in the private checkout
+  # before building the reference image. Set the course's /report endpoint and
+  # provide MANYTASK_TOKEN to the grading job. See README.md.
   #
   # report_pipeline:
   #   - name: "Report score to manytask"
   #     run: "report_score_manytask"
   #     args:
-  #       origin: "${{ global.temp_dir }}"
   #       username: ${{ env.get("GITLAB_USER_LOGIN", "") | tojson }}
   #       task_name: ${{ task.task_name }}
   #       score: ${{ outputs.private_tests.percentage }}

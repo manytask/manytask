@@ -1,6 +1,6 @@
 # CI pipeline executed in the STUDENT public repository.
-# Runs the checker against each student's submission and reports
-# the score back to the Manytask web application.
+# Runs the checker against each student's submission. Score reporting can be
+# configured in the private course configuration.
 
 stages:
   - grade
@@ -30,7 +30,7 @@ grade:
   # Cross-project registry pull: student repos are forks of sandbox/public and
   # must pull this image from sandbox/private's registry. Set DOCKER_AUTH_CONFIG
   # as a group CI/CD variable holding a deploy/group token with read_registry
-  # scope on sandbox/private (see docs/course_template.md).
+  # scope on sandbox/private (see README.md).
   #
   # To report scores, configure the report_pipeline in the private reference
   # and provide the course token to the grading environment.
