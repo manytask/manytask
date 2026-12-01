@@ -1,14 +1,19 @@
 ---
 name: manytask-private-repo
-description: Populate a Manytask private repository (private repo) in a local folder using course-template as a reference. Use for requests such as "populate the XXX folder with the Manytask private repo with a Python hello world task"; prepare tasks, checker configuration, Docker and CI, including manual credential setup.
+description: Populate a Manytask private repository (private repo) in a local folder using course-template as a reference. Use for requests such as "populate the XXX folder with the Manytask private repo with a Python hello world task"; prepare tasks, checker configuration, Docker and CI, including GitLab or SourceCraft CI and manual access setup.
 ---
 
 # Populate a Manytask private repository
 
-Work in an existing local clone of the private repository. The GitLab project
-already exists; creating projects, namespaces or API tokens for project creation
-is outside this workflow. The user guide starts with cloning:
-[usage and credential setup](references/usage.md).
+Work in an existing local clone of the private course repository. Confirm where
+the private, assignment and student repositories live and which RMS the Manytask
+instance uses. Both routes share the course content and local export checks.
+
+- **SourceCraft** uses the [SourceCraft course setup](references/sourcecraft.md)
+  for integration inputs, service connections, image publication, dispatch and
+  private grading. Read it before choosing CI files or asking for credentials.
+- **GitLab** uses the questions and manual CI settings below and the
+  [GitLab setup guide](references/usage.md).
 
 ## Recognize the request
 
@@ -28,12 +33,12 @@ Obtain the private repository URL supplied by the user, the local clone path,
 course content or chosen language, and the path to a Manytask checkout containing
 `course-template/`. Never infer the target repository from the template or a
 previous example; the user fills in `<PRIVATE_REPOSITORY_URL>` in the guide.
-Full integration also needs
-the Manytask URL, course name, assignment/student GitLab, public repository,
-students group, and the container registry host and image namespace/path.
-Missing service addresses need not block task preparation;
-record them as unresolved parameters and do not call an incomplete configuration
-ready to run.
+
+Full integration needs the Manytask URL, course name, assignment and student
+repository locations, default branches, and the intended runner and image path.
+For SourceCraft, confirm the organization and student repository prefix. For
+GitLab, confirm the assignment/student GitLab and students group. Continue
+local task preparation with missing integration settings recorded as pending.
 
 ## Ask for missing settings with suggestions
 
@@ -48,7 +53,8 @@ otherwise ask a concise numbered set in chat. Ask up to three related questions
 per round. Give concrete proposed values from the known context and an option
 to decide later. Suggestions are not answers: do not select them silently.
 
-Cover these settings when they are unresolved:
+For SourceCraft, use the inputs in the [SourceCraft guide](references/sourcecraft.md#identify-the-course-and-repositories).
+For GitLab, cover these settings when they are unresolved:
 
 | Ask about | Suggested answers to offer |
 | --- | --- |
@@ -56,7 +62,7 @@ Cover these settings when they are unresolved:
 | Course identity and API base URL | The known deployment plus confirmed course slug, such as `https://app.manytask.org/api/<COURSE_NAME>`; an existing custom Manytask deployment; decide later. Ask for the course slug if unknown; do not derive it from the generic folder name `private` |
 | Students group and default branch | A sibling `<COURSE_GROUP>/students` on the public repository's GitLab; a custom group. Suggest the existing configured branch or `main` for an empty repository |
 | Registry host and image namespace/path | Reuse an existing confirmed image path. Otherwise suggest the GitLab Container Registry attached to the public assignment repository (the usual setup), with its project path as the image namespace; any other Docker-compatible registry; decide later. Confirm the actual host and path rather than assuming them from the private repository |
-| Runner and image-pull access | An existing runner with a Docker socket; a Docker-in-Docker runner; not configured yet. Ask whether student jobs already have registry pull access before proposing another credential |
+| Runner and image-pull access | A runner that supports rootless BuildKit; an existing course-specific build runner; not configured yet. Ask whether student jobs already have registry pull access before proposing another credential |
 | Scope and course-specific requirements | Local preparation only; also configure integration. For unspecified task behavior, scores or deadlines that matter, offer explicit defaults rather than inventing requirements |
 
 Record the chosen URLs and paths, their corresponding configuration fields,
@@ -72,7 +78,7 @@ before applying dependent integration settings. If the user defers a setting,
 keep it visibly unresolved and report the limited readiness. Ask how credentials
 will be supplied, never for secret values in the questionnaire.
 
-Distinguish the GitLab hosting the private repository (for example gitlab.com), the assignment/student
+For GitLab integration, distinguish the GitLab hosting the private repository (for example gitlab.com), the assignment/student
 GitLab (RMS), the container registry, and Manytask. Any Docker-compatible registry
 can be used; normally suggest the GitLab Container Registry attached to the
 public assignment repository. Never infer its host or credentials from the source
@@ -85,12 +91,12 @@ Manytask instance's RMS to accommodate a private repository on another host.
    remotes without exposing credentials. An empty clone may have no HEAD yet;
    this is normal. Preserve `.git`, origin, existing files and the user's changes.
    Do not reinitialize the clone, replace origin or force-push.
-2. **Read the actual `course-template/` example in Manytask:** `.checker.yml`,
-   `.manytask.yml`, `.gitlab-ci.yml`, `.releaser-ci.yml`, `base.docker`,
-   `testenv.docker`, `pyproject.toml`, and a sample task in the selected language.
-   The README provides context; actual files establish current settings. If the
-   path is unknown, locate the template in the current Manytask checkout or ask
-   where it is available.
+2. **Read the actual `course-template/` example in Manytask.** Inspect
+   `.checker.yml`, `.manytask.yml`, `base.docker`, `testenv.docker`, the language
+   config and a sample task in the selected language. For GitLab, read
+   `.gitlab-ci.yml` and `.releaser-ci.yml`. For SourceCraft, use the file map and
+   CI contracts in its guide. Locate the template in the Manytask checkout or
+   ask for its location if unavailable.
 3. For a new course, copy the required shared files and selected language profiles
    from the example, then adapt them. Do not copy another repository's `.git`,
    `deploy.sh`, local settings, caches or unnecessary language profiles. For an
@@ -102,15 +108,20 @@ Manytask instance's RMS to accommodate a private repository on another host.
    never both. Align the language/compiler, test pipeline, dependencies, deadlines
    and scores.
 5. Adapt `.checker.yml` (export, tests and score reporting), `.manytask.yml`
-   (RMS, paths, schedule and UI), both CI configurations and Dockerfiles. Link
-   to the external private repository while pointing task URLs to student GitLab.
+   (RMS, paths, schedule and UI), Dockerfiles and the selected provider's CI.
+   Point task links to the intended assignment or student repository. Use
+   small examples to check ambiguity in statements and known wrong solutions to
+   check that tests catch the intended mistakes. For multi-task projects, test
+   tasks individually with controlled dependencies and run the integrated flow
+   with the reference solutions. Derive dates, scores and late-credit rules in
+   student documentation from the final `.manytask.yml`.
 
 The example is a reference, not a requirement to copy every limitation. In
 particular, do not apply course-specific Lean fixes from another session to
 unrelated courses. Never use `public_patterns: ["*"]`: public rules override
 private rules and would expose hidden tests.
 
-## Prepare manual CI settings
+## Prepare manual GitLab CI settings
 
 Read the guide's [variable setup](references/usage.md#add-the-variables-in-gitlab)
 before preparing the user's CI handoff. Explain both where each value comes from
@@ -161,8 +172,8 @@ Explain the manual path setting: otherwise the first push may run the wrong
 pipeline. Before an authorized push, check CI settings; use `[skip ci]` in the
 authorized commit if pipeline execution is not yet intended.
 
-Check the runner: the current template expects a Docker socket, while gitlab.com
-shared runners may need Docker-in-Docker. For a registry outside the source project's default,
+Check that the GitLab release runner supports rootless BuildKit and allows user
+namespaces inside the job container. For a registry outside the source project's default,
 override `REGISTRY`, `BASE_IMAGE` and the release `TESTENV_IMAGE` in the existing
 top-level `variables:` block of the private repository's `.releaser-ci.yml`;
 changing `REGISTRY` alone leaves the template's build paths pointing at
@@ -189,9 +200,10 @@ the destination except `.git`. Read `--help` for the installed checker version
 before choosing commands.
 
 The result is prepared files in the local clone plus a list of manual settings.
-Commit, push, GitLab settings changes and deployment require authorization within
-the user's request; populating a clone alone does not include them. After an
-authorized push, verify the remote branch SHA. Distinguish local preparation,
+For SourceCraft, apply the [verification sequence](references/sourcecraft.md#verify-in-order)
+within the authorized scope. Commit, push, hosting settings changes and deployment
+require authorization within the user's request. After an authorized push,
+verify the remote branch SHA. Distinguish local preparation,
 checker success and pipeline startup from a course actually delivered to Manytask.
 Report the prepared files/tasks, example source, completed checks and remaining
 settings or tokens the user must provide manually.
