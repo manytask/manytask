@@ -81,6 +81,7 @@ CI before the first push.
 Change at least these fields:
 
 - `.checker.yml` -> `export.destination` -> URL of your `public` repo
+- `.checker.yml` -> `testing.report_pipeline` -> `report_url` for your course
 - `.manytask.yml` -> `settings`, `ui.task_url_template`, `ui.links`, and `deadlines.schedule`
 - `.releaser-ci.yml` -> `REGISTRY`, `MANYTASK_URL`, `COURSE_NAME`, and `PUBLIC_REPO_URL`
 
@@ -96,14 +97,14 @@ repository created separately, add the course token as `MANYTASK_TOKEN` there.
 |---|---|---|
 | `GITLAB_API_TOKEN` | Assignment project access token with `write_repository` and permission to push the export branch | `checker export --commit` push to the assignment repository |
 | `DOCKER_AUTH_CONFIG` | Docker auth JSON for a token with `read_registry` + `write_registry` | pull and publish release images when job credentials lack access |
-| `MANYTASK_TOKEN` | course token from your Manytask admin panel | deploy `.manytask.yml` and optionally report scores |
+| `MANYTASK_TOKEN` | course token from your Manytask admin panel | deploy `.manytask.yml` and report scores |
 
-To enable score reporting, uncomment `report_pipeline` in the private
-`.checker.yml`, set `report_url` to the registered course's full endpoint
-(`https://<manytask-host>/api/<course-name>/report`), and rebuild the testenv
-image. The grading job reads the pipeline from that image and needs the course
-token in its environment. A job that exposes this token to student-controlled
-code also gives that code access to course-level API operations.
+The grading job reads `report_pipeline` from the testenv image. Set
+`report_url` to `https://<manytask-host>/api/<course-name>/report` in the
+private `.checker.yml` before building the image. When GitLab provides the
+student login and `MANYTASK_TOKEN`, checker reports passing tasks to Manytask.
+Manytask applies the course's task points and deadline rules. A job that exposes
+this token to student-controlled code also gives that code access to course-level API operations.
 
 The private pipeline builds images with **rootless BuildKit**. Registry authentication
 uses `DOCKER_AUTH_CONFIG` first, then `REGISTRY_USERNAME` / `REGISTRY_PASSWORD`, then
