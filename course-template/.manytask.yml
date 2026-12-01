@@ -1,6 +1,9 @@
 version: 1
 status: in_progress
 
+# For SourceCraft, set gitlab_base_url to its web URL, public_repo to the
+# assignment repo slug and students_group to the student repo prefix. Adapt
+# task_url_template to the actual statement path and branch (see README.md).
 settings:
   course_name: sandbox
   gitlab_base_url: https://gitlab.manytask.org

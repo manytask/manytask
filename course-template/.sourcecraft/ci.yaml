@@ -1,0 +1,238 @@
+# Configure these sample values before running the private workflows.
+# Run release manually from the default branch. The public dispatcher runs on push.
+env:
+  COURSE_ORG_URL: https://git.sourcecraft.dev/your-org
+  PUBLIC_REPO_SLUG: your-course-public
+  STUDENT_REPO_PREFIX: your-course-student
+  COURSE_BRANCH: main
+  MANYTASK_API_URL: https://manytask.example.org/api/your-course
+  COURSE_BASE_IMAGE: pkg.sourcecraft.tech/cr/your-org/your-registry/your-course:tools
+  COURSE_GRADE_IMAGE: pkg.sourcecraft.tech/cr/your-org/your-registry/your-course:grade
+
+tokens:
+  SERVICE_CONNECTION:
+    service_connection: your-course-connection
+    scope: org
+
+cubes:
+  - name: get-iam-token
+    image: cr.yandex/sourcecraft/yc-iam:latest
+    env:
+      ID_TOKEN: ${{ tokens.SERVICE_CONNECTION.id_token }}
+      YC_SA_ID: ${{ tokens.SERVICE_CONNECTION.service_account_id }}
+
+  - name: docker-login
+    script:
+      - |
+        set -eu
+        printf '%s' "$SOURCECRAFT_TOKEN" | docker login --username iam --password-stdin pkg.sourcecraft.tech
+
+  - name: prepare-images
+    script:
+      - |
+        set -eu
+        test "$SOURCECRAFT_COMMIT_REF_NAME" = "$COURSE_BRANCH"
+        cd "$SOURCECRAFT_WORKSPACE"
+        docker build --file base.docker --tag "$COURSE_BASE_IMAGE" \
+          --label "org.opencontainers.image.revision=$SOURCECRAFT_COMMIT_SHA" .
+        # Task publication dates can change the export at the same commit.
+        docker build --no-cache --file testenv.docker --tag "$COURSE_GRADE_IMAGE" \
+          --build-arg "BASE_IMAGE=$COURSE_BASE_IMAGE" \
+          --label "org.opencontainers.image.revision=$SOURCECRAFT_COMMIT_SHA" .
+        # The private export contains starter files. Check it using the solved
+        # teacher files in the submission position, with reporting disabled.
+        check=$(docker create --network none --workdir /submission "$COURSE_GRADE_IMAGE" \
+          sh -ec 'checker validate . && checker check . . --silent && checker grade --all-tasks . /opt/course')
+        trap 'docker rm -f "$check" >/dev/null' EXIT
+        docker cp ./. "$check:/submission"
+        docker start -a "$check"
+        test "$(docker wait "$check")" = 0
+        docker push "$COURSE_BASE_IMAGE"
+        docker push "$COURSE_GRADE_IMAGE"
+
+  - name: publish-public
+    env:
+      IAM_TOKEN: ${{ cubes.get-iam-token.outputs.IAM_TOKEN }}
+    script:
+      - |
+        set -eu
+        test "$SOURCECRAFT_COMMIT_REF_NAME" = "$COURSE_BRANCH"
+        cd "$SOURCECRAFT_WORKSPACE"
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        auth=$(printf 'git:%s' "$IAM_TOKEN" | base64 | tr -d '\n')
+        export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2
+        export GIT_CONFIG_KEY_0=http.https://git.sourcecraft.dev/.extraHeader GIT_CONFIG_VALUE_0=
+        export GIT_CONFIG_KEY_1="$GIT_CONFIG_KEY_0" GIT_CONFIG_VALUE_1="Authorization: Basic $auth"
+        target="$work/public"
+        git clone -- "$COURSE_ORG_URL/$PUBLIC_REPO_SLUG.git" "$target"
+        # Handle a newly created empty assignment repository as well as a
+        # branch that already has an export history.
+        if git -C "$target" show-ref --verify --quiet "refs/remotes/origin/$COURSE_BRANCH"; then
+          git -C "$target" checkout -B "$COURSE_BRANCH" "origin/$COURSE_BRANCH"
+        elif [ -n "$(git -C "$target" for-each-ref refs/remotes/origin/)" ]; then
+          echo "Assignment export branch $COURSE_BRANCH does not exist" >&2
+          exit 1
+        fi
+        checker export . "$target"
+        rm -f "$target/.gitlab-ci.yml"
+        mkdir -p "$target/.sourcecraft"
+        cp .sourcecraft.public/ci.yaml "$target/.sourcecraft/ci.yaml"
+        git -C "$target" add -A
+        if git -C "$target" diff --cached --quiet; then
+          echo 'Assignments are already up to date'
+          exit 0
+        fi
+        git -C "$target" -c user.name='Manytask CI' -c user.email=ci@manytask.org \
+          commit -m 'chore: publish course assignments'
+        git -C "$target" push origin "HEAD:refs/heads/$COURSE_BRANCH"
+
+  - name: publish-manytask
+    image: curlimages/curl:8.12.1
+    env:
+      MANYTASK_TOKEN: ${{ secrets.MANYTASK_TOKEN }}
+    script:
+      - |
+        set -eu
+        test "$SOURCECRAFT_COMMIT_REF_NAME" = "$COURSE_BRANCH"
+        cd "$SOURCECRAFT_WORKSPACE"
+        curl --fail --silent --show-error --max-time 30 --output /dev/null \
+          --header @- --header 'Content-Type: application/x-yaml' \
+          --data-binary @.manytask.yml "$MANYTASK_API_URL/update_config" <<EOF_HEADER
+        Authorization: Bearer $MANYTASK_TOKEN
+        EOF_HEADER
+
+workflows:
+  release:
+    settings:
+      max_cube_duration: 20m
+    tasks:
+      - name: build-images
+        image: docker:27-cli
+        cubes:
+          - uses: docker-login
+          - uses: prepare-images
+      - name: deploy-public
+        needs: [build-images]
+        # SourceCraft expects a literal image name here.
+        image:
+          name: pkg.sourcecraft.tech/cr/your-org/your-registry/your-course:tools
+          username: iam
+          password: ${{ env.SOURCECRAFT_TOKEN }}
+        cubes:
+          - uses: get-iam-token
+          - uses: publish-public
+      - name: deploy-manytask
+        needs: [deploy-public]
+        cubes:
+          - uses: publish-manytask
+
+  diagnose-auth:
+    tasks:
+      - name: diagnose-auth
+        image: docker:27-cli
+        cubes:
+          - uses: get-iam-token
+          - name: check-public-repo
+            env:
+              IAM_TOKEN: ${{ cubes.get-iam-token.outputs.IAM_TOKEN }}
+              YC_SA_ID: ${{ tokens.SERVICE_CONNECTION.service_account_id }}
+            script:
+              - |
+                set -eu
+                printf 'Service account: %s\n' "$YC_SA_ID"
+                auth=$(printf 'git:%s' "$IAM_TOKEN" | base64 | tr -d '\n')
+                GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+                  GIT_CONFIG_KEY_0=http.https://git.sourcecraft.dev/.extraHeader GIT_CONFIG_VALUE_0= \
+                  GIT_CONFIG_KEY_1=http.https://git.sourcecraft.dev/.extraHeader \
+                  GIT_CONFIG_VALUE_1="Authorization: Basic $auth" \
+                  git ls-remote "$COURSE_ORG_URL/$PUBLIC_REPO_SLUG.git" >/dev/null
+                echo 'Assignment repository is readable'
+
+  grade:
+    settings:
+      shared: true
+      max_cube_duration: 15m
+    inputs:
+      CLONE_URL:
+        type: string
+        required: true
+      REF_NAME:
+        type: string
+        required: true
+      COMMIT_SHA:
+        type: string
+        required: true
+      BASE_SHA:
+        type: string
+        required: true
+    tasks:
+      - name: grade
+        image: docker:27-cli
+        cubes:
+          - uses: get-iam-token
+          - uses: docker-login
+          - name: grade
+            env:
+              IAM_TOKEN: ${{ cubes.get-iam-token.outputs.IAM_TOKEN }}
+              CLONE_URL: ${{ inputs.CLONE_URL }}
+              REF_NAME: ${{ inputs.REF_NAME }}
+              COMMIT_SHA: ${{ inputs.COMMIT_SHA }}
+              BASE_SHA: ${{ inputs.BASE_SHA }}
+            script:
+              - |
+                set -eu
+                cd "$SOURCECRAFT_WORKSPACE"
+                work=$(mktemp -d)
+                output="$SOURCECRAFT_WORKSPACE/output.txt"
+                container=
+                exec 3>&1
+                trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null; fi; rm -rf "$work"; cat "$output" >&3' EXIT
+                exec >"$output" 2>&1
+
+                case "$CLONE_URL" in
+                  https://git@git.sourcecraft.dev/*) CLONE_URL="https://${CLONE_URL#https://git@}" ;;
+                esac
+                if [ "$CLONE_URL" = "$COURSE_ORG_URL/$PUBLIC_REPO_SLUG.git" ]; then
+                  echo 'Assignment template update. No student submission to grade.'
+                  exit 0
+                fi
+                slug=$(printf '%s' "$SOURCECRAFT_CALLER_NAME" | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+                  | LC_ALL=C sed -E 's/[[:space:]_.@]+/-/g; s/[^a-z0-9-]//g; s/-+/-/g; s/^-//; s/-$//')
+                if [ -z "$slug" ] || [ "$CLONE_URL" != "$COURSE_ORG_URL/$STUDENT_REPO_PREFIX-$slug.git" ]; then
+                  echo 'Submit from your own course repository.' >&2
+                  exit 1
+                fi
+                valid_sha() {
+                  test "${#1}" = 40 || return 1
+                  case "$1" in
+                    *[!0-9a-f]*) return 1 ;;
+                  esac
+                }
+                valid_sha "$COMMIT_SHA"
+                valid_sha "$BASE_SHA"
+                git check-ref-format "refs/heads/$REF_NAME"
+                auth=$(printf 'git:%s' "$IAM_TOKEN" | base64 | tr -d '\n')
+                GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+                  GIT_CONFIG_KEY_0=http.https://git.sourcecraft.dev/.extraHeader GIT_CONFIG_VALUE_0= \
+                  GIT_CONFIG_KEY_1=http.https://git.sourcecraft.dev/.extraHeader \
+                  GIT_CONFIG_VALUE_1="Authorization: Basic $auth" \
+                  git -c http.followRedirects=false clone --quiet --single-branch \
+                    --config core.symlinks=false --branch "$REF_NAME" -- "$CLONE_URL" "$work/student"
+                unset IAM_TOKEN auth
+                git -C "$work/student" merge-base --is-ancestor "$COMMIT_SHA" HEAD
+                git -C "$work/student" checkout --quiet --detach "$COMMIT_SHA"
+                docker pull "$COURSE_GRADE_IMAGE"
+                container=$(docker create --network none --cap-drop ALL \
+                  --security-opt no-new-privileges --pids-limit 256 --workdir /submission \
+                  "$COURSE_GRADE_IMAGE" sh -ec '
+                    # The host and container can use different numeric UIDs.
+                    git config --global --add safe.directory /submission
+                    exec checker grade --base-ref "$1" . /opt/course
+                  ' grade "$BASE_SHA")
+                docker cp "$work/student/." "$container:/submission"
+                docker start -a "$container"
+                test "$(docker wait "$container")" = 0
+            artifacts:
+              paths:
+                - output.txt
