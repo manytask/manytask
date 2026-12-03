@@ -181,11 +181,19 @@ Ask a Manytask admin to register your course, providing:
 6. Push a known solution from a test student's personal repo. Check the grade
    status and `output.txt` from the student CI. The private grader checks the
    caller and commit, then runs the checker in a network-disabled container with
-   the submission and private reference. The sample reports results in CI. To
-   post scores, configure `report_score_manytask` in a grader that isolates
-   student execution from the reporting process. Pass the verified user, task,
-   score, submission time, and the course's `/report` URL to that process and
-   keep the token there.
+   the submission and private reference. The sample displays grades in CI.
+
+### Post SourceCraft scores to Manytask
+
+The template pins checker `26.2.2`. Reporting by RMS user ID requires a checker
+build that includes [#1253](https://github.com/manytask/manytask/pull/1253).
+
+To post scores, run `report_score_manytask` in a trusted process outside the
+student grading container. Read `SOURCECRAFT_CALLER_ID` from the private
+workflow and pass it as the plugin's `user_id`. Send the graded task name,
+score, and submission time to the course's `/report` endpoint. Give only the
+reporting process access to `MANYTASK_TOKEN` during grading.
+See the [SourceCraft reporting example](https://manytask.org/06_reference/03_checker_plugins.html#sourcecraft-score-reporting).
 
 [Service connections](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/service-connections) ·
 [Registry connection](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/connect-registry) ·
