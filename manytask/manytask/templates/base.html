@@ -112,8 +112,13 @@
     <meta name="robots" content="noindex">
 </head>
 <body>
-    {% block body %}
-    {% endblock %}
+    <div class="d-flex flex-grow-1">
+        {% block body %}
+        {% endblock %}
+    </div>
+    <footer class="border-top text-center text-body-secondary small px-3 pt-3 pb-5 pb-lg-3">
+        Powered by Yandex School of Data Analysis · <span class="text-nowrap">2017–2026</span>
+    </footer>
     {% if cache_time %}
         <div class="mt-cache-time fs-7">Cache time: {{ cache_time }}</div>
     {% endif %}
