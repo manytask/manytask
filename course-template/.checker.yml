@@ -7,6 +7,16 @@ default_parameters:
 structure:
   ignore_patterns:
     - ".git"
+    - ".sourcecraft"
+    - ".sourcecraft.public"
+    - ".dockerignore"
+    - ".env"
+    - ".env.*"
+    - ".netrc"
+    - "*.pem"
+    - "*.key"
+    - "deploy.sh"
+    - "export"
     - ".idea"
     - ".vscode"
     - "__pycache__"
@@ -42,6 +52,7 @@ structure:
   private_patterns:
     - ".*"
     - "*private*"
+    - "*.docker"
 
 export:
   destination: https://gitlab.manytask.org/sandbox/public
@@ -51,6 +62,8 @@ export:
 
 testing:
   changes_detection: last_commit_changes
+  # A merge of the assignment repository may add tasks with untouched stubs.
+  skip_unchanged_tasks: allow_change
 
   tasks_pipeline:
     - name: "Run public tests"
@@ -74,20 +87,20 @@ testing:
         timeout: ${{ parameters.timeout }}
         report_percentage: true
 
-  # report_pipeline reports the score back to the Manytask web app.
-  # It requires the MANYTASK_TOKEN env var (set as a CI/CD secret variable
-  # in your private repository) and is only meant to run inside CI.
-  # Uncomment after configuring the secret AND choosing a working report_url.
-  # See README.md -> "Required CI/CD variables".
-  #
-  # report_pipeline:
-  #   - name: "Report score to manytask"
-  #     run: "report_score_manytask"
-  #     args:
-  #       origin: "${{ global.temp_dir }}"
-  #       username: ${{ env.GITLAB_USER_LOGIN }}
-  #       task_name: ${{ task.task_name }}
-  #       score: ${{ outputs.private_tests.percentage }}
-  #       report_url: https://app.manytask.org
-  #       report_token: ${{ env.MANYTASK_TOKEN }}
-  #       check_deadline: true
+  # GitLab grading reports passing tasks when the course token is available.
+  # Set the course's /report endpoint before building the reference image.
+  report_pipeline:
+    - name: "Report score to manytask"
+      run: "report_score_manytask"
+      run_if: >-
+        ${{ env.get("GITLAB_CI") == "true"
+            and env.get("GITLAB_USER_LOGIN", "") != ""
+            and env.get("MANYTASK_TOKEN", "") != "" }}
+      args:
+        username: ${{ env.get("GITLAB_USER_LOGIN", "") | tojson }}
+        task_name: ${{ task.task_name }}
+        # A passing task earns its configured points before deadline adjustments.
+        score: null
+        report_url: https://app.manytask.org/api/sandbox/report
+        report_token: ${{ env.get("MANYTASK_TOKEN", "") | tojson }}
+        check_deadline: true
