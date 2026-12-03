@@ -94,10 +94,11 @@ testing:
       run: "report_score_manytask"
       run_if: >-
         ${{ env.get("GITLAB_CI") == "true"
-            and env.get("GITLAB_USER_LOGIN", "") != ""
+            and env.get("GITLAB_USER_LOGIN", "").strip() != ""
             and env.get("MANYTASK_TOKEN", "") != "" }}
       args:
-        username: ${{ env.get("GITLAB_USER_LOGIN", "") | tojson }}
+        # checker validate checks these arguments even when run_if skips reporting.
+        username: ${{ (env.get("GITLAB_USER_LOGIN", "").strip() or "<reporting disabled>") | tojson }}
         task_name: ${{ task.task_name }}
         # A passing task earns its configured points before deadline adjustments.
         score: null
