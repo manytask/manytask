@@ -25,13 +25,13 @@ See the upstream docs:
 ├── .checker.yml          # checker structure, export rules, testing pipeline
 ├── .manytask.yml         # course settings + deadlines schedule
 ├── .gitlab-ci.yml        # CI for grading student submissions (lives in public)
-├── .releaser-ci.yml      # CI for exporting private -> public (lives in private)
+├── .releaser-ci.yml      # GitLab CI for releasing the course
+├── .dockerignore         # excludes Git metadata and local secrets from builds
 ├── base.docker           # checker + language toolchains, built before checks
 ├── testenv.docker        # exports private reference in a two-stage Docker build
 ├── pyproject.toml        # python toolchain dependencies
-├── tools/                # placeholder for shared plugins / testlib
 └── python/
-    └── add/              # the only task so far — sum of two integers
+    └── add/              # example task: sum of two integers
         ├── .task.yml
         ├── README.md
         ├── add.py            # reference solution (NOT exported)
@@ -41,14 +41,12 @@ See the upstream docs:
         └── conftest.py       # makes `from add import add` work in pytest
 ```
 
-Only **one language** (Python) and **one task** (`add`) are included on purpose:
-this is the smallest end-to-end example you can run, copy, and extend.
-Additional languages (C++, Bash, Go, Rust) will be added in follow-up iterations
-of [manytask#637](https://github.com/manytask/manytask/issues/637).
+The template includes one sample task for each of Python, C++, Bash, Go, and
+Rust. Keep the corresponding groups in `.manytask.yml` for the languages you use.
 
 ---
 
-## Use this template for your own course
+## Set up a GitLab course
 
 ### 1. Create two empty GitLab projects
 
@@ -63,48 +61,54 @@ per-student forks of `public` inside it.
 ### 2. Copy this template into your private project
 
 The template lives in the `course-template/` folder of the Manytask repo, so
-clone that repo and copy the folder out — a plain `git clone` can't fetch a
-single subdirectory:
+clone that repo and copy the template into the existing private clone.
 
 ```bash
 git clone https://github.com/manytask/manytask.git
-cp -r manytask/course-template private
-rm -rf manytask
+git clone '<private-repository-clone-url>' private
+rsync -a --exclude deploy.sh manytask/course-template/ private/
 cd private
-git init -b main
-git add .
-git commit -m "chore: init course from template"
-git remote add origin git@gitlab.com:<your-course>/private.git
-git push -u origin main
 ```
+
+Replace `<private-repository-clone-url>` with your GitLab clone URL. Configure
+CI before the first push.
 
 ### 3. Edit the configs
 
 Change at least these fields:
 
 - `.checker.yml` -> `export.destination` -> URL of your `public` repo
-- `.manytask.yml` -> `ui.task_url_template`, `ui.links`, `deadlines.schedule` (set real dates)
+- `.checker.yml` -> `testing.report_pipeline` -> `report_url` for your course
+- `.manytask.yml` -> `settings`, `ui.task_url_template`, `ui.links`, and `deadlines.schedule`
 - `.releaser-ci.yml` -> `REGISTRY`, `MANYTASK_URL`, `COURSE_NAME`, and `PUBLIC_REPO_URL`
 
 ### 4. Set required GitLab CI/CD variables
 
-Set the registry and API credentials in **Group -> Settings -> CI/CD -> Variables**.
-Manytask adds `MANYTASK_TOKEN` as a hidden, masked variable to the public repository,
+In the private project, set **Settings → CI/CD → General pipelines → CI/CD
+configuration file** to `.releaser-ci.yml`. Use **Settings → CI/CD → Variables**
+for the private release credentials. Manytask adds `MANYTASK_TOKEN` as a hidden, masked variable to the public repository,
 students group, and any private repository it creates with the course. For a
 repository created separately, add the course token as `MANYTASK_TOKEN` there.
 
 | Variable | Where to get it | Used for |
 |---|---|---|
-| `GITLAB_API_TOKEN` | Group access token, role `Maintainer`, scope `write_repository` | `checker export --commit` push to public |
-| `DOCKER_AUTH_CONFIG` | Docker auth JSON for a deploy/group token with `read_registry` + `write_registry` | push base/testenv images and let student repos pull testenv |
-| `MANYTASK_TOKEN` | course token from your Manytask admin panel | report scores and deploy `.manytask.yml` |
+| `GITLAB_API_TOKEN` | Assignment project access token with `write_repository` and permission to push the export branch | `checker export --commit` push to the assignment repository |
+| `DOCKER_AUTH_CONFIG` | Docker auth JSON for a token with `read_registry` + `write_registry` | pull and publish release images when job credentials lack access |
+| `MANYTASK_TOKEN` | course token from your Manytask admin panel | deploy `.manytask.yml` and report scores |
+
+The grading job reads `report_pipeline` from the testenv image. Set
+`report_url` to `https://<manytask-host>/api/<course-name>/report` in the
+private `.checker.yml` before building the image. When GitLab provides the
+student login and `MANYTASK_TOKEN`, checker reports passing tasks to Manytask.
+Manytask applies the course's task points and deadline rules. A job that exposes
+this token to student-controlled code also gives that code access to course-level API operations.
 
 The private pipeline builds images with **rootless BuildKit**. Registry authentication
 uses `DOCKER_AUTH_CONFIG` first, then `REGISTRY_USERNAME` / `REGISTRY_PASSWORD`, then
 GitLab's built-in job credentials when `REGISTRY` uses the current instance's
 `CI_REGISTRY` host. If you override `REGISTRY`, the base, testenv, and cache images
-all use that path. Student jobs still need `DOCKER_AUTH_CONFIG` with permission to
-pull the private testenv image; build-job credentials alone do not grant that access.
+all use that path. Verify image pull with a student job. If it needs credentials,
+use a separate pull-only `DOCKER_AUTH_CONFIG` in the students group.
 
 No host Docker socket, Docker-in-Docker service, or privileged runner is needed.
 The runner must allow user namespaces inside the job container. On Docker executors,
@@ -158,9 +162,10 @@ pytest python/add/test_public.py
 To verify that the public export would generate a valid student repo:
 
 ```bash
-pip install manytask-checker
+python -m pip install 'manytask-checker @ git+https://github.com/manytask/manytask.git@26.2.2#subdirectory=checker'
 checker validate
-checker export --dry-run
+preview=$(mktemp -d)
+checker export . "$preview"
 ```
 
 For the full list of commands and config options, see the
@@ -173,7 +178,7 @@ For the full list of commands and config options, see the
 
 1. Create a folder: `python/<task_name>/`
 2. Add files:
-   - `.task.yml` with `version: 1`
+   - `.task.yml` with `version: 1` and `parameters.allow_change` listing the student-editable files
    - `<task_name>.py` — reference solution
    - `<task_name>.py.template` — what students will see (use `raise NotImplementedError` or stubs)
    - `test_public.py` — visible tests
@@ -181,7 +186,8 @@ For the full list of commands and config options, see the
    - `README.md` — task description
    - `conftest.py` — copy from `python/add/` if you use top-level imports
 3. Register the task in `.manytask.yml` under `deadlines.schedule[python].tasks`.
-4. Commit and push to `main`. The pipeline does the rest.
+4. Verify the reference solution with `checker check . .`. Publish the task
+   through the course provider's release workflow when it opens.
 
 For several tasks sharing one folder, use `.tasks.yml` with a nonempty `tasks` mapping instead of
 `.task.yml`, and register each logical task name in `.manytask.yml`. See the

@@ -1,9 +1,9 @@
-# Reusable course checker/toolchain image. `.releaser-ci.yml` builds and pushes
-# this image before running `checker check` and before building testenv.docker.
+# Reusable course checker/toolchain image.
 
 FROM alpine:3.20
 
-ENV PYTHONUNBUFFERED=1 \
+ENV PATH="/opt/checker-venv/bin:${PATH}" \
+    PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1 \
     # Go runs as root with no writable HOME in CI; pin its caches to /tmp and use
@@ -22,7 +22,7 @@ RUN apk add --no-cache \
         git \
         tzdata
 
-# Alpine's system Python is PEP 668 "externally managed". This purpose-built
-# image installs checker globally; pytest is supplied by the course pipeline.
+# Keep the checker and pytest on the same Python as the grading subprocesses.
 ARG CHECKER_PIP_SPEC="git+https://github.com/manytask/manytask.git@26.2.2#subdirectory=checker"
-RUN pip3 install --break-system-packages "$CHECKER_PIP_SPEC" pytest
+RUN python3 -m venv /opt/checker-venv \
+    && python -m pip install "$CHECKER_PIP_SPEC" pytest
