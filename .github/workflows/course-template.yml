@@ -48,6 +48,8 @@ jobs:
           if find /tmp/ct-export -type f \( -name '*private*' -o -name '.releaser-ci.yml' \) | grep -q .; then
             echo "::error::private files leaked into export"; exit 1
           fi
+          test ! -e /tmp/ct-export/.sourcecraft
+          test ! -e /tmp/ct-export/.sourcecraft.public
           test -f /tmp/ct-export/.gitlab-ci.yml
           echo "clean export"
 
@@ -64,6 +66,8 @@ jobs:
             test ! -e /build
             test ! -e /course-template
             test ! -e /opt/course/.git
+            test ! -e /opt/course/.sourcecraft
+            test ! -e /opt/course/.sourcecraft.public
             test -x /opt/checker-venv/bin/checker
           '
           if docker image history --no-trunc course-template-testenv | grep -q 'COPY . /build'; then

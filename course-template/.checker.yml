@@ -7,6 +7,8 @@ default_parameters:
 structure:
   ignore_patterns:
     - ".git"
+    - ".sourcecraft"
+    - ".sourcecraft.public"
     - ".dockerignore"
     - ".env"
     - ".env.*"

@@ -7,7 +7,8 @@ The template demonstrates the standard *Course as Code* layout:
 
 - One **private** repository (this one) containing reference solutions, hidden tests, configs.
 - One **public** repository that is auto-generated from the private one by `checker export`.
-- One **students group** in GitLab where Manytask creates a fork of the public repo for each student.
+- One **student repository** per participant. GitLab uses a students group;
+  SourceCraft uses a repository prefix within the organization.
 
 See the upstream docs:
 
@@ -26,6 +27,8 @@ See the upstream docs:
 ├── .manytask.yml         # course settings + deadlines schedule
 ├── .gitlab-ci.yml        # CI for grading student submissions (lives in public)
 ├── .releaser-ci.yml      # GitLab CI for releasing the course
+├── .sourcecraft/ci.yaml  # SourceCraft private release and shared grader
+├── .sourcecraft.public/ci.yaml  # SourceCraft dispatcher to install on export
 ├── .dockerignore         # excludes Git metadata and local secrets from builds
 ├── base.docker           # checker + language toolchains, built before checks
 ├── testenv.docker        # exports private reference in a two-stage Docker build
@@ -140,6 +143,53 @@ Ask a Manytask admin to register your course, providing:
 3. Build and publish a testenv whose final image contains only the
    `checker export-private` result.
 4. On `main`, manually deploy the image, `.manytask.yml`, and public repo.
+
+---
+
+## Set up a SourceCraft course
+
+1. Register the course on your SourceCraft-backed Manytask instance. Use a
+   private teacher repo and an assignment repo in the SourceCraft organization
+   that owns the student repositories. Copy the full template into the teacher
+   clone, including its dotfiles.
+2. In `.manytask.yml`, set the registered `settings.course_name`, use
+   `https://sourcecraft.dev` as `settings.gitlab_base_url`, set `settings.public_repo`
+   to the assignment repo slug and `settings.students_group` to the student repo
+   prefix. For this template, a student task URL is
+   `https://sourcecraft.dev/<org>/<prefix>-$USER_NAME/browse/$GROUP_NAME/$TASK_NAME/README.md?rev=main`.
+   Set the real schedule and link the appropriate course repository. In `.checker.yml`,
+   set `export.destination` to the assignment HTTPS clone URL and `export.default_branch`
+   to the branch used for release.
+3. In `.sourcecraft/ci.yaml`, set the organization Git URL, public repo slug,
+   student repo prefix, branch, full Manytask API base URL, and both registry
+   image paths. Set the same tooling image path in the literal `image.name` of
+   `deploy-public`. In `.sourcecraft.public/ci.yaml`, set `ORG_SLUG` and
+   `REPO_SLUG` to the organization and **private** repo.
+4. Under **Repository settings → Service connections**, copy the service
+   connection name and scope from its generated CI configuration. Verify that
+   the service account has access in the SourceCraft organization's Identity Hub
+   and can read student repositories and push to the assignment branch. Connect
+   the Docker registry to the private repo and give it a Docker-capable cloud
+   worker. Save the existing Manytask course token in **Repository settings →
+   Secrets** as `MANYTASK_TOKEN`. The release uses it for `/update_config`.
+5. In **Automations → CI/CD**, run `diagnose-auth` to verify the service account
+   can read the assignment repo. Run `release` from the default branch. It
+   checks all teacher solutions, builds and publishes the tooling and grade
+   images, installs the dispatcher over the public export, and uploads course
+   configuration to Manytask. Run another release when a new group opens so the
+   assignment export and the grade image include it.
+6. Push a known solution from a test student's personal repo. Check the grade
+   status and `output.txt` from the student CI. The private grader checks the
+   caller and commit, then runs the checker in a network-disabled container with
+   the submission and private reference. The sample reports results in CI. To
+   post scores, configure `report_score_manytask` in a grader that isolates
+   student execution from the reporting process. Pass the verified user, task,
+   score, submission time, and the course's `/report` URL to that process and
+   keep the token there.
+
+[Service connections](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/service-connections) ·
+[Registry connection](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/connect-registry) ·
+[Shared workflows](https://sourcecraft.dev/portal/docs/ru/sourcecraft/concepts/public-workflows)
 
 ---
 

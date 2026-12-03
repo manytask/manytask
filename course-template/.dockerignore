@@ -9,4 +9,6 @@
 **/.netrc
 **/*.pem
 **/*.key
+.sourcecraft
+.sourcecraft.public
 export
