@@ -35,6 +35,8 @@ services:
         depends_on:
             pgbouncer:
                 condition: service_healthy
+            gitlab:
+                condition: service_healthy
 
     postgres:
         image: postgres:17
