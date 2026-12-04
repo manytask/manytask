@@ -59,11 +59,11 @@ where supported. Supply these values manually:
 
 | Variable | How to obtain its value |
 | --- | --- |
-| `DOCKER_AUTH_CONFIG` | Obtain credentials from the chosen registry provider, usually deploy tokens for the public assignment project's GitLab Container Registry. Run `docker login "<REGISTRY_HOST>"` locally, then copy only that registry's `auths` entry from local `~/.docker/config.json` (or `$DOCKER_CONFIG/config.json`) into single-line JSON. See [registry credentials](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/references/usage.md#registry-credentials-docker_auth_config) for permissions, credential helpers and the exact format |
-| `GITLAB_API_TOKEN` | In the **public assignment repository's Settings → Access tokens**, create a project token with Maintainer role, `write_repository` scope and permission to push to its export branch. It needs no access to student projects. Save it in the private project's variable. See [export credentials](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/references/usage.md#export-credentials-gitlab_api_token) for alternatives |
+| `DOCKER_AUTH_CONFIG` | Obtain credentials from the chosen registry provider, usually deploy tokens for the public repository's GitLab Container Registry. Run `docker login "<REGISTRY_HOST>"` locally, then copy only that registry's `auths` entry from local `~/.docker/config.json` (or `$DOCKER_CONFIG/config.json`) into single-line JSON. See [registry credentials](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/references/usage.md#registry-credentials-docker_auth_config) for permissions, credential helpers and the exact format |
+| `GITLAB_API_TOKEN` | In the **public repository's Settings → Access tokens**, create a project token with Maintainer role, `write_repository` scope and permission to push to its export branch. It needs no access to student projects. Save it in the private project's variable. See [export credentials](https://github.com/manytask/manytask/blob/main/skills/manytask-private-repo/references/usage.md#export-credentials-gitlab_api_token) for alternatives |
 | `MANYTASK_TOKEN` | In Manytask, open **Edit course → Course Token** as a course administrator and reveal/copy the existing token, or ask the administrator. See [the course setup guide](02_basic_example.md#create-the-course-in-the-manytask-interface) |
 
-Manytask grants students Planner access to the assignment project on GitLab
+Manytask grants students Planner access to the public repository on GitLab
 18.7 and later. With Container Registry set to **Only Project Members**, this
 role can fetch tasks but cannot pull grading images with a personal account.
 For a private grading image, give the trusted grading runner its own
