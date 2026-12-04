@@ -26,11 +26,10 @@ private images. A registry set to **Only Project Members** requires Reporter
 or higher to pull with a personal account. The role applies to the student's
 GitLab identity. Jobs can also use any registry credentials they inherit.
 
-When upgrading an existing course, set its public repository's Container Registry
-to **Only Project Members** if it hosts private images. Review the students'
-effective project memberships in GitLab. Change previous direct student Reporter
-grants to Planner and review higher or inherited grants at their source. Enrollment
-preserves existing higher access, including staff roles.
+When upgrading an existing course, review students' effective memberships on
+the public repository. Change previous direct student Reporter grants to Planner
+and review higher or inherited grants at their source. Enrollment preserves
+existing higher access, including staff roles.
 
 When Manytask provisions a private teacher repository, it currently puts its
 registry deploy token (`read_registry` and `write_registry`) in the course

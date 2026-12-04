@@ -90,7 +90,6 @@ def _make_public_repo_params(project_name: str, namespace_id: int) -> dict[str, 
         "path": project_name,
         "namespace_id": namespace_id,
         "visibility": "public",
-        "container_registry_access_level": "private",
         "shared_runners_enabled": True,
         "auto_devops_enabled": False,
         "initialize_with_readme": True,
@@ -236,15 +235,12 @@ class GitLabApi(RmsApi, AuthApi):
         project_name = course_public_repo.split("/")[-1]
 
         try:
-            project = self._gitlab.projects.get(course_public_repo)
+            self._gitlab.projects.get(course_public_repo)
         except GitlabGetError as exc:
             if exc.response_code != HTTPStatus.NOT_FOUND:
                 raise
         else:
             logger.info("Project %s already exists", course_public_repo)
-            if project.container_registry_access_level == "enabled":
-                project.container_registry_access_level = "private"
-                project.save()
             return
 
         self._gitlab.projects.create(_make_public_repo_params(project_name, group.id))
