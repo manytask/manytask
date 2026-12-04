@@ -981,13 +981,14 @@ def test_grant_student_access_propagates_membership_lookup_failure(
     ],
 )
 def test_verify_private_course_repository(gitlab, address, parent_id, access, actual_path, visibility, matches) -> None:
-    gitlab._gitlab.groups.get.return_value = MagicMock(full_path="namespace/course", parent_id=41)
+    gitlab, client = gitlab
+    client.groups.get.return_value = MagicMock(full_path="namespace/course", parent_id=41)
     project = create_mock_gitlab_project(57, actual_path)
     project.visibility = visibility
     project.namespace = {"kind": "group"}
     project.members_all.get.side_effect = None
     project.members_all.get.return_value = MagicMock(access_level=access)
-    gitlab._gitlab.projects.get.return_value = project
+    client.projects.get.return_value = project
     if matches:
         repo = gitlab.verify_private_course_repository(
             f"{gitlab.web_base_url}/{address}.git", "namespace/course", parent_id, "1"
@@ -998,4 +999,4 @@ def test_verify_private_course_repository(gitlab, address, parent_id, access, ac
     else:
         with pytest.raises(RmsApiException):
             gitlab.verify_private_course_repository(address, "namespace/course", parent_id, "1")
-    gitlab._gitlab.projects.create.assert_not_called()
+    client.projects.create.assert_not_called()

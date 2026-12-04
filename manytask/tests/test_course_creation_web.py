@@ -53,6 +53,9 @@ def test_course_creation_binds_only_an_authorized_existing_private_repository(
 ) -> None:
     app.storage_api.stored_user.instance_admin = True
     app.oauth = mock_gitlab_oauth
+    CSRFProtect(app)
+    app.config["WTF_CSRF_ENABLED"] = False
+    app.create_course_labels = {}
     rms = app.rms_api
     rms.create_private_repo("new-course", "existing-private", "new-course/public", "new-course/students", "new-course")
     existing = rms.projects["new-course/existing-private"]
