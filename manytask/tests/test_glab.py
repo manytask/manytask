@@ -519,7 +519,7 @@ def test_create_project_existing_project(
     )
     # a re-enroll must also (re)grant read access to the course public repo
     mock_gitlab_public_project.members.create.assert_called_once_with(
-        {"user_id": int(mock_rms_user.id), "access_level": const.AccessLevel.REPORTER}
+        {"user_id": int(mock_rms_user.id), "access_level": const.AccessLevel.PLANNER}
     )
 
 
@@ -545,7 +545,7 @@ def test_create_project_no_existing_project_creates_fork(
         {"user_id": int(mock_rms_user.id), "access_level": const.AccessLevel.DEVELOPER}
     )
     mock_gitlab_public_project.members.create.assert_called_once_with(
-        {"user_id": int(mock_rms_user.id), "access_level": const.AccessLevel.REPORTER}
+        {"user_id": int(mock_rms_user.id), "access_level": const.AccessLevel.PLANNER}
     )
 
 
@@ -813,12 +813,32 @@ def test_grant_student_access_only_ignores_duplicate_membership(
     student_project, public_project = student_access_projects
     student_project.members.create.side_effect = GitlabCreateError("grant failed", response_code=status)
     if status == HTTPStatus.CONFLICT:
+        student_project.members_all.get.side_effect = [
+            GitlabGetError("not a member", response_code=404),
+            MagicMock(access_level=const.AccessLevel.DEVELOPER),
+        ]
         api._grant_student_access(mock_rms_user, student_project, public_project)
         public_project.members.create.assert_called_once()
     else:
         with pytest.raises(GitlabCreateError):
             api._grant_student_access(mock_rms_user, student_project, public_project)
         public_project.members.create.assert_not_called()
+
+
+def test_existing_guest_promoted_to_planner(
+    gitlab: tuple[GitLabApi, MagicMock],
+    mock_rms_user: RmsUser,
+    student_access_projects: tuple[Project, Project],
+) -> None:
+    api, _ = gitlab
+    student_project, public_project = student_access_projects
+    public_project.members_all.get.side_effect = None
+    public_project.members_all.get.return_value = MagicMock(access_level=const.AccessLevel.GUEST)
+    public_project.members.create.side_effect = GitlabCreateError("already a direct member", response_code=409)
+    api._grant_student_access(mock_rms_user, student_project, public_project)
+    public_project.members.update.assert_called_once_with(
+        int(mock_rms_user.id), {"access_level": const.AccessLevel.PLANNER}
+    )
 
 
 def test_repository_access_includes_inherited_membership(gitlab) -> None:
@@ -837,6 +857,7 @@ def test_repository_access_includes_inherited_membership(gitlab) -> None:
         (const.AccessLevel.OWNER, const.AccessLevel.OWNER),
         (const.AccessLevel.DEVELOPER, const.AccessLevel.REPORTER),
         (const.AccessLevel.REPORTER, const.AccessLevel.REPORTER),
+        (const.AccessLevel.DEVELOPER, const.AccessLevel.PLANNER),
         (const.AccessLevel.DEVELOPER, const.AccessLevel.GUEST),
         (None, None),
     ],
@@ -852,7 +873,7 @@ def test_grant_student_access_respects_effective_roles(
     student_project, public_project = student_access_projects
     targets = (
         (student_project, student_level, const.AccessLevel.DEVELOPER),
-        (public_project, public_level, const.AccessLevel.REPORTER),
+        (public_project, public_level, const.AccessLevel.PLANNER),
     )
     for project, existing_level, required_level in targets:
         if existing_level is not None:

@@ -910,7 +910,7 @@ class GitLabApi(RmsApi, AuthApi):
         user_id = _validate_and_convert_user_id(rms_user.id)
         for target, access_level in (
             (project, gitlab.const.AccessLevel.DEVELOPER),
-            (course_public_project, gitlab.const.AccessLevel.REPORTER),
+            (course_public_project, gitlab.const.AccessLevel.PLANNER),
         ):
             try:
                 existing_member = target.members_all.get(user_id)
@@ -930,11 +930,9 @@ class GitLabApi(RmsApi, AuthApi):
             except gitlab.GitlabCreateError as ex:
                 if ex.response_code != HTTPStatus.CONFLICT:
                     raise
-                logger.warning(
-                    "Access already granted or conflict on %s for user=%s",
-                    target.path_with_namespace,
-                    rms_user.username,
-                )
+                # GitLab rejects POST when a direct member already exists, even at a lower level.
+                if target.members_all.get(user_id).access_level < access_level:
+                    target.members.update(user_id, {"access_level": access_level})
 
     def _construct_rms_user(
         self,
