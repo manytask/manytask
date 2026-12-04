@@ -274,6 +274,8 @@ class ManytaskGroupConfig(BaseModel):
         return self.start + date_or_delta
 
     def get_current_percent_multiplier(self, now: datetime, deadlines_type: ManytaskDeadlinesType) -> float:
+        if now.tzinfo is not None:
+            now = now.astimezone(timezone.utc)
         if now >= self.get_deadline(self.end):
             return 0.0
         last_point = None
@@ -285,6 +287,8 @@ class ManytaskGroupConfig(BaseModel):
             if deadlines_type == ManytaskDeadlinesType.HARD or last_point is None:
                 break
             start = last_point[0]
+            if start.tzinfo is not None:
+                start = start.astimezone(timezone.utc)
             return lerp(
                 p1=(0.0, last_point[1]),
                 p2=((date - start).total_seconds(), percent),
@@ -352,7 +356,10 @@ class ManytaskGroupConfig(BaseModel):
     def replace_timezone(self, timezone: ZoneInfo) -> None:
         self.start = self.start.replace(tzinfo=timezone)
         self.end = self.end.replace(tzinfo=timezone) if isinstance(self.end, datetime) else self.end
-        self.steps = {k: v.replace(tzinfo=timezone) for k, v in self.steps.items() if isinstance(v, datetime)}
+        self.steps = {
+            percent: value.replace(tzinfo=timezone) if isinstance(value, datetime) else value
+            for percent, value in self.steps.items()
+        }
 
     @model_validator(mode="after")
     def check_dates(self) -> "ManytaskGroupConfig":

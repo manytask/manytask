@@ -4,10 +4,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from .configs.checker import CheckerConfig, CheckerSubConfig
-from .configs.manytask import ManytaskDeadlinesType
 from .course import Course, FileSystemTask
 from .exceptions import TestingError
 from .exporter import Exporter
@@ -69,35 +67,20 @@ class Tester:
         self.verbose = verbose
         self.dry_run = dry_run
 
-        group_with_percents = [
-            (group, group.get_percents_before_deadline()) for group in course.manytask_config.deadlines.get_groups()
-        ]
-        self.task_to_percents = {task.name: percs for group, percs in group_with_percents for task in group.tasks}
-        self.deadlines_type = course.manytask_config.deadlines.deadlines
-        self.interpolation_window = (course.manytask_config.deadlines.window or 0) * 3600 * 24  # in seconds
+        self.deadlines = course.manytask_config.deadlines
+        self.task_groups = {
+            task.name: group
+            for group in self.deadlines.get_groups()
+            for task in group.tasks
+        }
 
-    def _calc_interpolated_percent(
-        self,
-        percent: float,
-        timestamp: datetime,
-        prev_percent: float,
-        prev_timestamp: datetime,
+    def _get_task_score_percent(
+        self, task: str, timestamp: datetime | None = None
     ) -> float:
-        frac: float = (timestamp - prev_timestamp).total_seconds() / self.interpolation_window
-        return percent if frac >= 1 else prev_percent - frac * (prev_percent - percent)
-
-    def _get_task_score_percent(self, task: str, timestamp: datetime | None = None) -> float:
-        timestamp = timestamp or datetime.now(tz=ZoneInfo("Europe/Moscow"))
-        steps: dict[float, datetime] = self.task_to_percents[task]
-        prev_percent: float = 1
-        prev_timestamp: datetime = timestamp
-        for percent, ts in steps.items():
-            if timestamp <= ts:
-                if self.deadlines_type == ManytaskDeadlinesType.HARD:
-                    return percent
-                return self._calc_interpolated_percent(percent, timestamp, prev_percent, prev_timestamp)
-            prev_percent, prev_timestamp = percent, ts
-        return 0.0
+        now = timestamp or self.deadlines.get_now_with_timezone()
+        return self.task_groups[task].get_current_percent_multiplier(
+            now, self.deadlines.deadlines
+        )
 
     def _get_global_pipeline_parameters(
         self,

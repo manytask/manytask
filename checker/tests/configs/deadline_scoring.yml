@@ -1,0 +1,31 @@
+# Shared examples for the checker pipeline and the server score calculation.
+timezone: Europe/Berlin
+schedule:
+  - group: mixed_steps
+    start: 2025-03-29 12:00
+    steps:
+      0.5: 1d
+      0.25: 2025-04-01 12:00
+    end: 4d
+    tasks: [{task: homework, score: 100}]
+  - group: no_steps
+    start: 2025-03-29 12:00
+    end: 2025-03-30 12:00
+    tasks: [{task: lab, score: 100}]
+
+# Each row contains the submission time, hard multiplier and interpolated multiplier.
+examples:
+  homework:
+    - ['2025-03-29T10:59:59Z', 0, 0]
+    - ['2025-03-29T11:00:00Z', 1, 1]
+    - ['2025-03-29T22:30:00Z', 1, 0.75]  # midway through the 23-hour interval
+    - ['2025-03-30T12:00:00+02:00', 0.5, 0.5]
+    - ['2025-03-31T12:00:00+02:00', 0.5, 0.375]
+    - ['2025-04-01T10:00:00Z', 0.25, 0.25]
+    - ['2025-04-02T09:59:59Z', 0.25, 0.25]
+    - ['2025-04-02T10:00:00Z', 0, 0]
+    - ['2025-04-03T10:00:00Z', 0, 0]
+  lab:
+    - ['2025-03-29T11:00:00Z', 1, 1]
+    - ['2025-03-30T09:59:59Z', 1, 1]
+    - ['2025-03-30T10:00:00Z', 0, 0]

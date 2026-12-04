@@ -2,9 +2,9 @@ import typing
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
+import yaml
 from pytest_mock import MockerFixture
 
 from checker.configs import ManytaskConfig
@@ -19,13 +19,6 @@ from checker.pipeline import ParametersResolver, PipelineRunner
 from checker.plugins.scripts import RunScriptPlugin
 from checker.tester import Tester
 
-# Test constants
-FULL_SCORE_PERCENT = 100
-HALF_SCORE_PERCENT = 50
-SCORE_075 = 0.75
-SCORE_05 = 0.5
-SCORE_04 = 0.4
-SCORE_03 = 0.3
 TASK_STAGE = PipelineStageConfig(name="task", run="run_script")
 GROUP_STAGE = PipelineStageConfig(name="group", run="run_script")
 COURSE_STAGE = PipelineStageConfig(name="course", run="run_script")
@@ -91,36 +84,38 @@ class CheckerConfigMock:
         return CheckerTestingConfig()
 
 
-def _get_timestamp(ts: str) -> datetime:
-    return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo("Europe/Moscow"))
-
-
 class TestTester:
-    @typing.no_type_check
-    def test_task_score_percent(self, mocker):
-        mock_load_plugins = mocker.patch("pkgutil.iter_modules")  # disable load_plugins typecheck
-        mock_load_plugins.return_value = []
-        tester = Tester(CourseMock(), CheckerConfigMock())
-        assert 1 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-02-16 00:00:00"))  # start
-        assert 1 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-02-20 00:00:00"))  # before 1st step
-        assert 1 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-03-01 00:00:00"))  # 1st step
-        score_str = tester._get_task_score_percent(
-            "task1_1", _get_timestamp("2025-03-01 00:01:00")
-        )  # don't count 1 minute
-        assert FULL_SCORE_PERCENT == round(float(score_str) * 100)
-        assert SCORE_075 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-03-04 12:00:00"))  # linear
-        assert SCORE_05 == tester._get_task_score_percent(
-            "task1_1", _get_timestamp("2025-03-08 00:00:00")
-        )  # before 2nd step
-        assert SCORE_05 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-03-16 00:00:00"))  # 2nd step
-        score_str = tester._get_task_score_percent(
-            "task1_1", _get_timestamp("2025-03-16 00:01:00")
-        )  # don't count 1 minute
-        assert HALF_SCORE_PERCENT == round(float(score_str) * 100)
-        assert SCORE_04 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-03-19 12:00:00"))  # linear
-        assert SCORE_03 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-03-24 00:00:00"))
-        assert SCORE_03 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-04-01 00:00:00"))
-        assert 0 == tester._get_task_score_percent("task1_1", _get_timestamp("2025-04-01 00:01:00"))
+    @pytest.mark.parametrize(
+        ("mode", "window"),
+        [("hard", None), ("interpolate", None), ("interpolate", 7)],
+    )
+    def test_task_score_percent(
+        self, mocker: MockerFixture, mode: str, window: int | None
+    ) -> None:
+        fixture = Path(__file__).parent / "configs" / "deadline_scoring.yml"
+        schedule = yaml.safe_load(fixture.read_text())
+        examples = schedule.pop("examples")
+        course = CourseMock()
+        course.manytask_config = ManytaskConfig.model_validate(
+            {
+                **TEST_MANYTASK_CONFIG.model_dump(),
+                "deadlines": {**schedule, "deadlines": mode, "window": window},
+            }
+        )
+        mocker.patch("checker.tester.load_plugins", return_value={})
+        tester = Tester(course, CheckerConfigMock())
+
+        for task, cases in examples.items():
+            for timestamp, hard, interpolated in cases:
+                expected = hard if mode == "hard" else interpolated
+                actual = tester._get_task_score_percent(
+                    task, datetime.fromisoformat(timestamp)
+                )
+                assert actual == expected, (task, timestamp)
+
+        # A CLI timestamp without an offset uses the course timezone.
+        local_end = datetime(2025, 4, 2, 12)
+        assert tester._get_task_score_percent("homework", local_end) == 0.0
 
     def test_task_override_reaches_pipeline_context(
         self, mocker: MockerFixture, tmp_path: Path
