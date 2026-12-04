@@ -522,6 +522,17 @@ def export(
     verbose_copy: bool,
 ) -> None:
     """Export tasks from reference to public repository."""
+    source = reference_root.resolve()
+    target = export_root.resolve()
+    # Directory identity also catches aliases on case-insensitive filesystems.
+    if target.exists() and any(
+        target.samefile(directory) for directory in (source, *source.parents)
+    ):
+        raise click.BadParameter(
+            "must not be the source directory or one of its parents",
+            param_hint="EXPORT_ROOT",
+        )
+
     # get configs paths
     course_config_path = reference_root / CHECKER_CONFIG
     manytask_config_path = reference_root / MANYTASK_CONFIG

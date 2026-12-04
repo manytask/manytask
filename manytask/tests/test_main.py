@@ -50,7 +50,7 @@ def mock_env(monkeypatch, postgres_container):
     set_if_missing("TESTING", "true")
     set_if_missing("MANYTASK_COURSE_TOKEN", "test_token")
 
-    set_if_missing("RMS", "mock")
+    monkeypatch.setenv("RMS", "mock")
 
     set_if_missing("GITLAB_URL", "https://gitlab.com")
     set_if_missing("GITLAB_ADMIN_TOKEN", "test_admin_token")
