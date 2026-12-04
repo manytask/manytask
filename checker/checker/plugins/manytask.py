@@ -74,13 +74,15 @@ class ManytaskPlugin(PluginABC):
             else ("user_id", args.user_id)
         )
 
-        # Do not expose token in logs.
+        # Older servers ignore verdict: a missing score awards full points and a
+        # numeric score updates the grade. They reject this marker before writing.
+        score = args.score if args.verdict == "OK" else "unavailable"
         data = {
             "token": args.report_token,
             "task": args.task_name,
             "verdict": args.verdict,
             identifier_field: identifier,
-            "score": args.score,
+            "score": score,
             "check_deadline": args.check_deadline,
             "allow_reduction": args.allow_reduction,
             "submit_time": send_time_formatted,
@@ -99,7 +101,7 @@ class ManytaskPlugin(PluginABC):
             result = response.json()
             output.append(
                 f"Report for task '{args.task_name}' for user '{identifier}', "
-                f"verdict: {args.verdict}, requested score: {args.score}, result score: {result['score']}"
+                f"verdict: {args.verdict}, requested score: {score}, result score: {result['score']}"
             )
             return PluginOutput(output="\n".join(output))
         except (json.JSONDecodeError, KeyError):

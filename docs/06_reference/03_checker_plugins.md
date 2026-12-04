@@ -178,10 +178,10 @@ Combine multiple score percentages into a single value using a weighted strategy
 Report a submission to the Manytask platform via its [REST API](04_rest_api.md). Used in `report_pipeline`
 after each task pipeline. The checker supplies `OK` for a successful pipeline and `FAIL` for a
 failed pipeline, including tasks skipped because the global pipeline failed. No course config
-changes are needed. Failed reports use `score: 0.0` so they do not depend on missing test outputs;
-Manytask logs them without updating scores or grades. Submission history is not stored yet.
-Deploy the verdict-aware Manytask API before upgrading the checker: older servers ignore
-`verdict` and treat failed reports as score updates.
+changes are needed. On failure the plugin skips the configured score template and sends
+`score=unavailable`. The verdict-aware API logs the attempt and preserves the grade.
+Older servers reject this value with HTTP 400 before updating the grade, even when
+`allow_reduction` is enabled. Deploy the API first so it can accept failures as soon as the checker sends them.
 An HTTP error fails the stage. The current retry configuration sends the POST request only once on HTTP errors.
 
 Provide exactly one non-empty RMS identifier, `username` or `user_id`. Blank values are treated as unset.

@@ -293,15 +293,21 @@ class TestManytaskPlugin:
         assert isinstance(sent_data["score"], int)
         assert sent_data["allow_reduction"] is True
 
-    def test_plugin_reports_failed_verdict(self, mocker: MockFixture) -> None:
+    @pytest.mark.parametrize("configured_score", [None, 0.0, 100])
+    def test_plugin_reports_failed_verdict(
+        self, mocker: MockFixture, configured_score: int | float | None
+    ) -> None:
         args_dict = self.get_default_args_dict()
-        args_dict.update({"verdict": "FAIL", "score": 0.0})
+        args_dict.update(
+            {"verdict": "FAIL", "score": configured_score, "allow_reduction": True}
+        )
         post = mocker.patch.object(ManytaskPlugin, "_post_with_retries")
         post.return_value.json.return_value = {"score": 80, "verdict": "FAIL"}
 
         result = ManytaskPlugin().run(args_dict)
 
         assert post.call_args.args[1]["verdict"] == "FAIL"
+        assert post.call_args.args[1]["score"] == "unavailable"
         assert "verdict: FAIL" in result.output
 
     def test_verbose(self, mocker: MockFixture) -> None:

@@ -134,7 +134,7 @@ def test_successful_shared_task_is_reported_despite_other_failures(
         report = parse_qs(request.text)
         assert report["task"] == [task_name]
         assert report["verdict"] == ["OK" if task_name == passing_task else "FAIL"]
-        assert report["score"] == ["1.0" if task_name == passing_task else "0.0"]
+        assert report["score"] == ["1.0" if task_name == passing_task else "unavailable"]
     assert f"Report for task '{passing_task}'" in result.output
 
 

@@ -11,7 +11,7 @@ import requests
 from pytest_mock import MockerFixture
 from requests_mock import Mocker
 
-from checker.configs import CheckerConfig, CheckerSubConfig
+from checker.configs import CheckerConfig, CheckerSubConfig, PipelineStageConfig
 from checker.configs.manytask import ManytaskDeadlinesType
 from checker.course import Course, FileSystemTask
 from checker.exceptions import TestingError
@@ -221,8 +221,42 @@ def test_failed_submissions_are_reported_without_score_outputs(
         data = parse_qs(request.text)
         assert data["task"] == [task_name]
         assert data["verdict"] == ["FAIL"]
-        assert data["score"] == ["0.0"]
+        assert data["score"] == ["unavailable"]
     assert tester.testing_config.report_pipeline[0].args == original_report_args
+
+
+def test_custom_report_stage_runs_only_for_passing_tasks(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    tester = _create_tester(tmp_path, mocker, {"first"})
+    tester.testing_config.report_pipeline.insert(
+        0,
+        PipelineStageConfig(
+            name="Mark successful task",
+            run="run_script",
+            args={
+                "origin": "${{ global.temp_dir }}/${{ task.task_sub_path }}",
+                "script": [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; Path('reported').touch()",
+                ],
+            },
+        ),
+    )
+    with Mocker() as reports:
+        reports.post(REPORT_URL, json={"score": 80})
+        with pytest.raises(
+            TestingError, match=re.escape("Task pipelines failed: ['first']")
+        ):
+            tester.run(tmp_path, timestamp=TIMESTAMP)
+
+    assert not (tmp_path / "first" / "reported").exists()
+    assert (tmp_path / "second" / "reported").is_file()
+    assert [parse_qs(request.text)["verdict"] for request in reports.request_history] == [
+        ["FAIL"],
+        ["OK"],
+    ]
 
 
 def test_reporting_failure_is_visible_for_a_failed_task(

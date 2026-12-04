@@ -185,8 +185,10 @@ class Tester:
             if stage.run == ManytaskPlugin.name:
                 args = {**stage.args, "verdict": verdict}
                 if verdict != "OK":
-                    args["score"] = 0.0
+                    args["score"] = None
                 stage = stage.model_copy(update={"args": args})
+            elif verdict != "OK":
+                continue
             report_pipeline.append(stage)
         return PipelineRunner(report_pipeline, self.plugins, verbose=self.verbose)
 
