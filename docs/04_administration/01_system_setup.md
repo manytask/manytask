@@ -111,8 +111,11 @@ You need a public repository and a group for the students' forks.
 1. Create the public repository that students will fork. Choose **Private** visibility if only enrolled students should be able to read the assignments.
    Naming example: `python/public-[YEAR]-[fall/spring]`  
 
+   Manytask disables merge requests and public job visibility when it provisions
+   the public repository. Students open merge requests in their own forks, where
+   the target project defaults to the fork itself.
+
    * In the CI-CD settings:
-     * Disable "Public pipelines" to hide private tests logs
      * Enable "Auto-cancel redundant, pending pipelines"
      * Disable "Auto DevOps"
      * Enable "Shared runners"

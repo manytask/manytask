@@ -237,10 +237,27 @@ def test_create_public_repo(gitlab, mock_gitlab_group, mock_gitlab_project):
     mock_gitlab_instance.projects.create.assert_called_once_with(
         _make_public_repo_params(TEST_GROUP_PUBLIC_NAME_SHORT, mock_gitlab_group.id)
     )
+    params = mock_gitlab_instance.projects.create.call_args.args[0]
+    assert params["merge_requests_access_level"] == "disabled"
+    assert params["public_jobs"] is False
+    assert "ci_config_path" not in params
 
 
-def test_create_public_already_exist_repo(gitlab, mock_gitlab_group, mock_gitlab_public_project):
+@pytest.mark.parametrize(
+    ("mr_access", "public_jobs"),
+    [("enabled", True), ("private", False), ("disabled", True), ("disabled", False)],
+)
+def test_create_public_already_exist_repo(
+    gitlab: tuple[GitLabApi, MagicMock],
+    mock_gitlab_group: MagicMock,
+    mock_gitlab_public_project: MagicMock,
+    mr_access: str,
+    public_jobs: bool,
+) -> None:
     gitlab_api, mock_gitlab_instance = gitlab
+    mock_gitlab_public_project.merge_requests_access_level = mr_access
+    mock_gitlab_public_project.public_jobs = public_jobs
+    mock_gitlab_public_project.ci_config_path = ".ci/custom.yml"
     mock_gitlab_instance.groups.get.return_value = mock_gitlab_group
     mock_gitlab_instance.projects.get.return_value = mock_gitlab_public_project
 
@@ -249,6 +266,10 @@ def test_create_public_already_exist_repo(gitlab, mock_gitlab_group, mock_gitlab
     mock_gitlab_instance.projects.get.assert_called_once_with(TEST_GROUP_PUBLIC_NAME)
     mock_gitlab_instance.projects.list.assert_not_called()
     mock_gitlab_instance.projects.create.assert_not_called()
+    assert mock_gitlab_public_project.merge_requests_access_level == "disabled"
+    assert mock_gitlab_public_project.public_jobs is False
+    assert mock_gitlab_public_project.ci_config_path == ".ci/custom.yml"
+    assert mock_gitlab_public_project.save.call_count == int(mr_access != "disabled" or public_jobs)
 
 
 @pytest.mark.parametrize(
@@ -533,6 +554,7 @@ def test_create_project_no_existing_project_creates_fork(
     mock_gitlab_public_project.forks.create.return_value = mock_gitlab_fork
     mock_gitlab_instance.projects.get.return_value = mock_gitlab_student_project
     mock_gitlab_student_project.import_status = "finished"
+    mock_gitlab_student_project.merge_requests_access_level = "disabled"
 
     rms_api.create_project(
         mock_rms_user, TEST_GROUP_STUDENT_NAME, TEST_GROUP_PUBLIC_NAME, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
@@ -541,6 +563,12 @@ def test_create_project_no_existing_project_creates_fork(
     mock_gitlab_instance.projects.list.assert_called_with(get_all=True, search=mock_rms_user.username)
     rms_api._get_project_by_name.assert_called_with(TEST_GROUP_PUBLIC_NAME)
     rms_api._get_group_by_name.assert_called_with(TEST_GROUP_STUDENT_NAME)
+    fork_params = mock_gitlab_public_project.forks.create.call_args.args[0]
+    assert fork_params["mr_default_target_self"] is True
+    assert "ci_config_path" not in fork_params
+    assert mock_gitlab_student_project.ci_config_path == TEST_CI_CONFIG_PATH
+    assert mock_gitlab_student_project.merge_requests_access_level == "private"
+    mock_gitlab_student_project.save.assert_called_once_with()
     mock_gitlab_student_project.members.create.assert_called_once_with(
         {"user_id": int(mock_rms_user.id), "access_level": const.AccessLevel.DEVELOPER}
     )
@@ -651,6 +679,31 @@ def test_ensure_project_settings_no_writes_when_matching(gitlab):
     project.save.assert_not_called()
     existing_branch.delete.assert_not_called()
     project.protectedbranches.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("enable_merge_requests", "mr_access", "expected"),
+    [
+        (True, "disabled", "private"),
+        (True, "private", "private"),
+        (True, "enabled", "enabled"),
+        (False, "disabled", "disabled"),
+    ],
+)
+def test_ensure_project_settings_preserves_merge_requests_in_student_forks(
+    gitlab: tuple[GitLabApi, MagicMock], enable_merge_requests: bool, mr_access: str, expected: str
+) -> None:
+    rms_api, _ = gitlab
+    project = _mock_project(TEST_CI_CONFIG_PATH, [])
+    project.merge_requests_access_level = mr_access
+
+    changed = rms_api.ensure_project_settings(
+        project, TEST_CI_CONFIG_PATH, [], enable_merge_requests=enable_merge_requests
+    )
+
+    assert changed == (mr_access != expected)
+    assert project.merge_requests_access_level == expected
+    assert project.save.call_count == int(changed)
 
 
 def test_ensure_project_settings_fixes_ci_config_path(gitlab):

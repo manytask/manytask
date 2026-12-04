@@ -90,6 +90,8 @@ def _make_public_repo_params(project_name: str, namespace_id: int) -> dict[str, 
         "path": project_name,
         "namespace_id": namespace_id,
         "visibility": "public",
+        "merge_requests_access_level": "disabled",
+        "public_jobs": False,
         "shared_runners_enabled": True,
         "auto_devops_enabled": False,
         "initialize_with_readme": True,
@@ -235,12 +237,16 @@ class GitLabApi(RmsApi, AuthApi):
         project_name = course_public_repo.split("/")[-1]
 
         try:
-            self._gitlab.projects.get(course_public_repo)
+            project = self._gitlab.projects.get(course_public_repo)
         except GitlabGetError as exc:
             if exc.response_code != HTTPStatus.NOT_FOUND:
                 raise
         else:
             logger.info("Project %s already exists", course_public_repo)
+            if project.merge_requests_access_level != "disabled" or project.public_jobs:
+                project.merge_requests_access_level = "disabled"
+                project.public_jobs = False
+                project.save()
             return
 
         self._gitlab.projects.create(_make_public_repo_params(project_name, group.id))
@@ -797,6 +803,8 @@ class GitLabApi(RmsApi, AuthApi):
         project: Union[str, gitlab.v4.objects.Project],
         ci_config_path: str,
         protected_branches: list[ProtectedBranchSettings],
+        *,
+        enable_merge_requests: bool = False,
     ) -> bool:
         if isinstance(project, str):
             project = self._gitlab.projects.get(project)
@@ -805,8 +813,13 @@ class GitLabApi(RmsApi, AuthApi):
 
         if project.ci_config_path != ci_config_path:
             project.ci_config_path = ci_config_path
-            project.save()
             changed = True
+        # GitLab copies merge request visibility from the public repository when it creates a fork.
+        if enable_merge_requests and project.merge_requests_access_level == "disabled":
+            project.merge_requests_access_level = "private"
+            changed = True
+        if changed:
+            project.save()
 
         existing_by_name = {branch.name: branch for branch in project.protectedbranches.list(get_all=True)}
         desired_by_name = {branch.name: branch for branch in protected_branches}
@@ -871,7 +884,7 @@ class GitLabApi(RmsApi, AuthApi):
                 logger.info("Project already exists for user=%s group=%s", rms_user.username, course_students_group)
                 project = self._gitlab.projects.get(project.id)
                 self._grant_student_access(rms_user, project, self._get_project_by_name(course_public_repo))
-                self.ensure_project_settings(project, ci_config_path, protected_branches)
+                self.ensure_project_settings(project, ci_config_path, protected_branches, enable_merge_requests=True)
                 return
 
         course_public_project = self._get_project_by_name(course_public_repo)
@@ -887,8 +900,6 @@ class GitLabApi(RmsApi, AuthApi):
                 # Enable shared runners
                 # TODO: Relay on groups runners
                 # "shared_runners_enabled": students_group.shared_runners_setting == "enabled",
-                # Set external gitlab-ci config from public repo
-                "ci_config_path": ci_config_path,
                 # Merge method to squash
                 "merge_method": "squash",
                 # Disable AutoDevOps
@@ -899,7 +910,7 @@ class GitLabApi(RmsApi, AuthApi):
 
         logger.info("Forked project created for user=%s repo=%s", rms_user.username, project.path_with_namespace)
         self._grant_student_access(rms_user, project, course_public_project)
-        self.ensure_project_settings(project, ci_config_path, protected_branches)
+        self.ensure_project_settings(project, ci_config_path, protected_branches, enable_merge_requests=True)
 
     def _grant_student_access(
         self,
