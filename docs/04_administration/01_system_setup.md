@@ -18,6 +18,26 @@ database. If the check fails, verify `GITLAB_URL`, `GITLAB_ADMIN_TOKEN` and API
 connectivity. Upgrade older instances before starting this version of Manytask.
 See [GitLab repository permissions](https://docs.gitlab.com/user/permissions/#project-repositories).
 
+On enrollment Manytask grants **Planner** on the assignment project and **Developer**
+on the student's own fork. The assignment project may remain private. Students
+can fetch newly published tasks from the upstream repository and use its shared
+CI configuration. Give the grading runner its own pull-only credentials for
+private images. A registry set to **Only Project Members** requires Reporter
+or higher to pull with a personal account. The role applies to the student's
+GitLab identity. Jobs can also use any registry credentials they inherit.
+
+When upgrading an existing course, set its assignment project's Container Registry
+to **Only Project Members** if it hosts private images. Review the students'
+effective project memberships in GitLab. Change previous direct student Reporter
+grants to Planner and review higher or inherited grants at their source. Enrollment
+preserves existing higher access, including staff roles.
+
+When Manytask provisions a private teacher repository, it currently puts its
+registry deploy token (`read_registry` and `write_registry`) in the course
+group's `DOCKER_AUTH_CONFIG`. To keep these credentials out of student jobs,
+scope the release credentials to the teacher project and configure registry
+authentication for the grading runner separately.
+
 1. Run self-hosted gitlab instance (separate server)  
 
 2. Create admin (to create new users) gitlab account for manytask in [gitlab admin area -> users](https://gitlab.manytask.org/admin/users)
@@ -96,11 +116,11 @@ The following steps you need to take **each semester** (each new course with new
 
 ### Gitlab
 
-You need to create a public repository with students assignments and group where students' repo will be stored.
+You need an assignment repository and a group for the students' forks.
 (Students' repos will be created by manytask automatically, but you should update `.env` file with repo and group names)
 
 
-1. Create public (or internal) repository with course assignments (to fork students repo from)
+1. Create the repository students will fork. Choose private visibility if only enrolled students should be able to read the assignments.
    Naming example: `python/public-[YEAR]-[fall/spring]`  
 
    * In the CI-CD settings:

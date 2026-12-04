@@ -90,6 +90,7 @@ def _make_public_repo_params(project_name: str, namespace_id: int) -> dict[str, 
         "path": project_name,
         "namespace_id": namespace_id,
         "visibility": "public",
+        "container_registry_access_level": "private",
         "shared_runners_enabled": True,
         "auto_devops_enabled": False,
         "initialize_with_readme": True,
@@ -235,12 +236,15 @@ class GitLabApi(RmsApi, AuthApi):
         project_name = course_public_repo.split("/")[-1]
 
         try:
-            self._gitlab.projects.get(course_public_repo)
+            project = self._gitlab.projects.get(course_public_repo)
         except GitlabGetError as exc:
             if exc.response_code != HTTPStatus.NOT_FOUND:
                 raise
         else:
             logger.info("Project %s already exists", course_public_repo)
+            if project.container_registry_access_level == "enabled":
+                project.container_registry_access_level = "private"
+                project.save()
             return
 
         self._gitlab.projects.create(_make_public_repo_params(project_name, group.id))
@@ -910,7 +914,7 @@ class GitLabApi(RmsApi, AuthApi):
         user_id = _validate_and_convert_user_id(rms_user.id)
         for target, access_level in (
             (project, gitlab.const.AccessLevel.DEVELOPER),
-            (course_public_project, gitlab.const.AccessLevel.REPORTER),
+            (course_public_project, gitlab.const.AccessLevel.PLANNER),
         ):
             try:
                 existing_member = target.members_all.get(user_id)
@@ -930,11 +934,9 @@ class GitLabApi(RmsApi, AuthApi):
             except gitlab.GitlabCreateError as ex:
                 if ex.response_code != HTTPStatus.CONFLICT:
                     raise
-                logger.warning(
-                    "Access already granted or conflict on %s for user=%s",
-                    target.path_with_namespace,
-                    rms_user.username,
-                )
+                # GitLab rejects POST when a direct member already exists, even at a lower level.
+                if target.members_all.get(user_id).access_level < access_level:
+                    target.members.update(user_id, {"access_level": access_level})
 
     def _construct_rms_user(
         self,
