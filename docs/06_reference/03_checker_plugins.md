@@ -10,7 +10,7 @@ repository** (`global.repo_dir`) into the testing tree. It leaves other files al
 untouched, so this stage alone does not restrict which student edits can affect grading.
 
 The example reads its patterns from the optional `parameters.allow_change` list, supported in
-both task formats. See [Explicit editable files](checker_config.md#explicit-editable-files) for
+both task formats. See [Explicit editable files](../03_teachers/05_checker_configuration.md#explicit-editable-files) for
 inheritance and the difference between plugin use and automatic shared-folder preparation.
 
 ```yaml
@@ -175,15 +175,17 @@ Combine multiple score percentages into a single value using a weighted strategy
 
 ## `report_score_manytask`
 
-Report a submission to the Manytask platform via its [REST API](./api.md). Used in `report_pipeline`
+Report a submission to the Manytask platform via its [REST API](04_rest_api.md). Used in `report_pipeline`
 after each task pipeline. The checker supplies `OK` for a successful pipeline and `FAIL` for a
 failed pipeline, including tasks skipped because the global pipeline failed. No course config
 changes are needed. Failed reports use `score: 0.0` so they do not depend on missing test outputs;
 Manytask logs them without updating scores or grades. Submission history is not stored yet.
 Deploy the verdict-aware Manytask API before upgrading the checker: older servers ignore
 `verdict` and treat failed reports as score updates.
-HTTP error responses fail the stage; the current retry
-configuration does not retry POST requests on HTTP errors.
+An HTTP error fails the stage. The current retry configuration sends the POST request only once on HTTP errors.
+
+Provide exactly one non-empty RMS identifier, `username` or `user_id`. Blank values are treated as unset.
+This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
 
 ```yaml
 - name: "Report score"
@@ -199,7 +201,8 @@ configuration does not retry POST requests on HTTP errors.
 
 | Arg | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `username` | `str` | yes | — | Student's username in RMS. |
+| `username` | `str` | if `user_id` is unset | — | Student's username in RMS. |
+| `user_id` | `str` | if `username` is unset | — | Student's user ID in RMS. |
 | `task_name` | `str` | yes | — | Task identifier as registered in `.manytask.yml`. |
 | `verdict` | `str` | no | `OK` | Submission verdict. In `report_pipeline`, the checker sets this from the pipeline result. Only `OK` updates scores. |
 | `score` | `float \| int \| null` | yes | — | Score to report, in `[0.0, 1.0]` (bonus scores may exceed `1.0` but float larger than `2.0` will not be accepted). |
@@ -218,6 +221,24 @@ configuration does not retry POST requests on HTTP errors.
 | `float` | A percentage of the score in `[0.0, 1.0]`, with an ability to give bonus up to `2.0`. Number below `0.0` will be clamped to `0.0`, number over `2.0` will return HTTP Bad Request. The number will be multiplied by the max number of points set to the task. |
 | `int` | If the reported number is an integer, including a negative integer, it is taken as a final score. It can be larger than the task maximum. Persisting a negative value requires `allow_reduction: true`. |
 | `null` | Task is considered fully solved, max points are issued. |
+
+### SourceCraft {#sourcecraft-score-reporting}
+
+Use this step in `testing.report_pipeline` in `.checker.yml`. SourceCraft supplies the student's
+RMS user ID in `SOURCECRAFT_CALLER_ID`. Set `MANYTASK_TOKEN` in CI to your Manytask course token.
+The `tojson` filter preserves the ID as a string when it contains only digits.
+
+```yaml
+- name: "Report score"
+  run: "report_score_manytask"
+  args:
+    user_id: ${{ env.SOURCECRAFT_CALLER_ID | tojson }}
+    task_name: ${{ task.task_name }}
+    score: ${{ outputs.test_result.percentage }}
+    report_url: https://manytask.example.com/api/course-name/report
+    report_token: ${{ env.MANYTASK_TOKEN }}
+    check_deadline: true
+```
 
 
 ## `run_pytest`
