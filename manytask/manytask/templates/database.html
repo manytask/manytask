@@ -860,7 +860,7 @@
 
                                 try {
 
-                                    const csv = buildGradebookCsv(window.tabulatorTable);
+                                    const csv = buildGradebookCsv(window.tabulatorTable, taskGroups);
 
                                     // Trigger download
                                     const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});
