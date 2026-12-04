@@ -28,7 +28,7 @@ jobs:
           python-version: "3.14"
 
       - name: Install UV
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: 0.9.5
 
@@ -40,7 +40,7 @@ jobs:
         working-directory: checker
         run: uv run checker validate ../course-template
 
-      - name: Dry-export and assert no private files leak
+      - name: Export assignments and assert no private files leak
         working-directory: checker
         run: |
           rm -rf /tmp/ct-export && mkdir -p /tmp/ct-export
@@ -48,6 +48,9 @@ jobs:
           if find /tmp/ct-export -type f \( -name '*private*' -o -name '.releaser-ci.yml' \) | grep -q .; then
             echo "::error::private files leaked into export"; exit 1
           fi
+          test ! -e /tmp/ct-export/.sourcecraft
+          test ! -e /tmp/ct-export/.sourcecraft.public
+          test -f /tmp/ct-export/.gitlab-ci.yml
           echo "clean export"
 
       - name: Build testenv and assert it has no raw private checkout
@@ -63,8 +66,17 @@ jobs:
             test ! -e /build
             test ! -e /course-template
             test ! -e /opt/course/.git
+            test ! -e /opt/course/.sourcecraft
+            test ! -e /opt/course/.sourcecraft.public
+            test -x /opt/checker-venv/bin/checker
           '
           if docker image history --no-trunc course-template-testenv | grep -q 'COPY . /build'; then
             echo "::error::raw private checkout found in final image history"
             exit 1
           fi
+
+      - name: Grade known solutions using the exported reference
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/course-template:/submission:ro" --workdir /submission \
+            course-template-testenv checker grade --all-tasks . /opt/course
