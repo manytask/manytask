@@ -82,6 +82,26 @@ git config --local user.name "<your login in Manytask>"
 git config --local user.email "<your email in Manytask>"
 ```
 
+#### Get newly published tasks
+
+Inside your local fork, add the course assignment repository as a remote once.
+Copy its SSH clone URL from GitLab. Your personal fork is already named `origin`.
+
+```bash
+git remote add upstream <assignment-repository-ssh-url>
+```
+
+When the instructor publishes tasks, commit your current work, switch to your
+solution branch and merge the new assignments. Use the course's default branch
+in place of `main` if it differs.
+
+```bash
+git fetch upstream
+git merge upstream/main
+```
+
+If Git reports conflicts, resolve them before pushing to your fork as usual.
+
 #### Solve and submit a task
 
 Before submitting the task, you should compile you code and run all the checks locally. These depends on the course, so you should consult the instructions on the course.
