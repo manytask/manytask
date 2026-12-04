@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from base64 import b64encode
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 _PROTECTED_BRANCH_ATTEMPTS = 3
 _PROTECTED_BRANCH_RETRY_DELAY = 5.0
 _FORK_IMPORT_TIMEOUT = 60.0
+_MIN_GITLAB_VERSION = (18, 7)
 
 _ACCESS_LEVEL_MAP: dict[str, int] = {
     "no_access": gitlab.const.AccessLevel.NO_ACCESS,
@@ -131,6 +133,28 @@ class GitLabApi(RmsApi, AuthApi):
         self._course_template_dir = config.course_template_dir or _default_course_template_dir()
         self._verify_ssl = config.verify_ssl
         self._gitlab = gitlab.Gitlab(self.base_url, private_token=config.admin_token, ssl_verify=config.verify_ssl)
+
+    def check_server_version(self) -> None:
+        minimum = ".".join(map(str, _MIN_GITLAB_VERSION))
+        try:
+            metadata = self._gitlab.http_get("/version", timeout=10)
+        except (gitlab.GitlabError, requests.RequestException) as exc:
+            raise RuntimeError(
+                f"Could not verify GitLab {minimum} or later at startup. "
+                "Check GITLAB_URL, GITLAB_ADMIN_TOKEN and connectivity to the GitLab API."
+            ) from exc
+
+        version = metadata.get("version") if isinstance(metadata, dict) else None
+        match = re.fullmatch(r"(\d+)\.(\d+)\.\d+(?:[-+][\w.+-]+)?", version) if isinstance(version, str) else None
+        if not match:
+            raise RuntimeError(
+                f"GitLab /version returned an unrecognized version. Manytask requires GitLab {minimum}+."
+            )
+        if tuple(map(int, match.groups())) < _MIN_GITLAB_VERSION:
+            raise RuntimeError(
+                f"Found GitLab {version}. Upgrade GitLab to {minimum} or later before starting Manytask "
+                "so students with the Planner role can read private course repositories."
+            )
 
     def register_new_user(
         self,

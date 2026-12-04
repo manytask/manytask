@@ -9,9 +9,14 @@ The setup for manytask in a nutshell looks as the following:
 
 ---
 
-### Gitlab
+### GitLab
 
-Manytask currently operates only with self-hosted gitlab instance (to easily create accounts for users and use oauth)
+The GitLab backend (`RMS=gitlab`) requires **GitLab 18.7 or later**. Starting with
+18.7, the Planner role can read private Git repositories. At startup Manytask
+checks the version via the authenticated GitLab API before initializing the
+database. If the check fails, verify `GITLAB_URL`, `GITLAB_ADMIN_TOKEN` and API
+connectivity. Upgrade older instances before starting this version of Manytask.
+See [GitLab repository permissions](https://docs.gitlab.com/user/permissions/#project-repositories).
 
 1. Run self-hosted gitlab instance (separate server)  
 
