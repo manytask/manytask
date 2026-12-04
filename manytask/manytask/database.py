@@ -11,10 +11,10 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UniqueViolation
 from pydantic import AnyUrl
-from sqlalchemy import Row, Select, and_, create_engine, or_, select
+from sqlalchemy import Row, Select, and_, create_engine, func, or_, select
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
-from sqlalchemy.sql.functions import coalesce, func
+from sqlalchemy.sql.functions import coalesce
 
 from . import models
 from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, TaskScore
@@ -28,6 +28,7 @@ from .config import (
 from .course import Course as AppCourse
 from .course import CourseConfig as AppCourseConfig
 from .course import (
+    CourseProvisioning,
     CourseStatus,
     ProtectedBranchSettings,
     resolve_effective_ci_config_path,
@@ -650,32 +651,51 @@ class DataBaseApi(StorageApi):
         logger.info("Attempting to create course with name '%s'", settings_config.course_name)
 
         with self._session_create() as session:
+            if settings_config.provisioning is not None:
+                # Reserve the group path before any provider write. Other web requests for this
+                # group wait for the reservation to commit and can then find the pending course.
+                group = settings_config.gitlab_course_group
+                session.execute(select(func.pg_advisory_xact_lock(func.hashtext(group))))
+                if session.scalar(select(models.Course.id).where(models.Course.gitlab_course_group == group)):
+                    return False
+            course = models.Course(
+                name=settings_config.course_name,
+                namespace_id=settings_config.namespace_id,
+                registration_secret=settings_config.registration_secret,
+                token=settings_config.token,
+                show_allscores=settings_config.show_allscores,
+                status=settings_config.status,
+                gitlab_course_group=settings_config.gitlab_course_group,
+                gitlab_course_public_repo=settings_config.gitlab_course_public_repo,
+                gitlab_course_students_group=settings_config.gitlab_course_students_group,
+                gitlab_default_branch=settings_config.gitlab_default_branch,
+                task_url_template=settings_config.task_url_template,
+                links=settings_config.links,
+                private_repo=asdict(settings_config.private_repo) if settings_config.private_repo else None,
+                provisioning=asdict(settings_config.provisioning) if settings_config.provisioning else None,
+                deadlines_type=settings_config.deadlines_type,
+            )
+            session.add(course)
             try:
-                self._get(session, models.Course, name=settings_config.course_name)
-                logger.info("Course '%s' already exists", settings_config.course_name)
-                return False
-            except NoResultFound:
-                logger.debug("Creating new course '%s'", settings_config.course_name)
-                self._create(
-                    session,
-                    models.Course,
-                    name=settings_config.course_name,
-                    namespace_id=settings_config.namespace_id,
-                    registration_secret=settings_config.registration_secret,
-                    token=settings_config.token,
-                    show_allscores=settings_config.show_allscores,
-                    status=settings_config.status,
-                    gitlab_course_group=settings_config.gitlab_course_group,
-                    gitlab_course_public_repo=settings_config.gitlab_course_public_repo,
-                    gitlab_course_students_group=settings_config.gitlab_course_students_group,
-                    gitlab_default_branch=settings_config.gitlab_default_branch,
-                    task_url_template=settings_config.task_url_template,
-                    links=settings_config.links,
-                    private_repo=asdict(settings_config.private_repo) if settings_config.private_repo else None,
-                    deadlines_type=settings_config.deadlines_type,
-                )
-                logger.info("Successfully created course '%s'", settings_config.course_name)
-                return True
+                session.commit()
+            except IntegrityError as exc:
+                if isinstance(exc.orig, UniqueViolation):
+                    return False
+                raise
+            logger.info("Successfully created course '%s'", settings_config.course_name)
+            return True
+
+    def advance_course_provisioning(
+        self, course_name: str, step: Callable[[AppCourse], CourseProvisioning | None]
+    ) -> CourseProvisioning | None:
+        with self._session_create() as session:
+            course = self._query_with_for_update(session, models.Course, name=course_name)
+            if course is None or course.provisioning is None:
+                return None
+            progress = step(course.to_app_course())
+            course.provisioning = asdict(progress) if progress is not None else None
+            session.commit()
+            return progress
 
     def edit_course(
         self,

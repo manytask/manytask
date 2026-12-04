@@ -1,6 +1,6 @@
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from http import HTTPStatus
 from importlib import import_module
@@ -32,7 +32,13 @@ from manytask.config import (
     ProtectedBranchConfig,
 )
 from manytask.course import Course as ManytaskCourse
-from manytask.course import CourseConfig, CourseStatus, ManytaskDeadlinesType, ProtectedBranchSettings
+from manytask.course import (
+    CourseConfig,
+    CourseProvisioning,
+    CourseStatus,
+    ManytaskDeadlinesType,
+    ProtectedBranchSettings,
+)
 from manytask.database import (
     CourseNotEmptyError,
     DataBaseApi,
@@ -2475,3 +2481,33 @@ def test_store_zero_score_does_not_mark_large_task_solved(db_api_with_initialize
 
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_5_0", _set_value(1))
     assert db_api.get_solved_tasks(FIRST_COURSE_NAME, TEST_USERNAME) == {"task_5_0"}
+
+
+def test_course_provisioning_checkpoints_survive_failed_later_steps(
+    db_api_with_initialized_first_course, first_course_config
+) -> None:
+    db = db_api_with_initialized_first_course
+    progress = CourseProvisioning(None, "resume-course", None, None, "test-setup")
+    config = replace(
+        first_course_config,
+        course_name="resume-course",
+        gitlab_course_group="resume-course",
+        token="resume-token",
+        provisioning=progress,
+    )
+    assert db.create_course(config)
+    assert not db.create_course(replace(config, course_name="other-course", token="other-token"))
+
+    persisted = replace(progress, resources={"course group": "123"})
+    assert db.advance_course_provisioning(config.course_name, lambda course: persisted) == persisted
+
+    def fail_step(course: ManytaskCourse) -> CourseProvisioning | None:
+        assert course.provisioning == persisted
+        raise RuntimeError("temporary RMS failure")
+
+    with pytest.raises(RuntimeError, match="temporary RMS failure"):
+        db.advance_course_provisioning(config.course_name, fail_step)
+
+    assert db.get_course(config.course_name).provisioning == persisted
+    assert db.advance_course_provisioning(config.course_name, lambda course: None) is None
+    assert db.get_course(config.course_name).provisioning is None

@@ -6,7 +6,7 @@ from typing import Any, Callable, Iterable
 from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
-from .course import Course, CourseConfig, CourseRepository, CourseStatus, ProtectedBranchSettings
+from .course import Course, CourseConfig, CourseProvisioning, CourseRepository, CourseStatus, ProtectedBranchSettings
 
 
 @dataclass
@@ -187,6 +187,11 @@ class StorageApi(ABC):
         self,
         settings_config: CourseConfig,
     ) -> bool: ...
+
+    @abstractmethod
+    def advance_course_provisioning(
+        self, course_name: str, step: Callable[[Course], CourseProvisioning | None]
+    ) -> CourseProvisioning | None: ...
 
     @abstractmethod
     def edit_course(
@@ -420,6 +425,8 @@ class RmsApi(ABC):
         students_group: str,
         course_name: str,
         template_language: str | None = None,
+        *,
+        provisioning_id: str | None = None,
     ) -> None: ...
 
     @abstractmethod
@@ -439,9 +446,18 @@ class RmsApi(ABC):
         """
         ...
 
+    def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
+        raise RmsApiException("This provider does not support resumable course creation")
+
     @abstractmethod
     def configure_course_manytask_token(
-        self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
+        self,
+        public_repo: str,
+        students_group: str,
+        token: str,
+        private_repo: str | None = None,
+        *,
+        resume: bool = False,
     ) -> None: ...
 
     @abstractmethod

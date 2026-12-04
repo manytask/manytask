@@ -25,7 +25,7 @@ from manytask.abstract import (
 from manytask.api import bp as api_bp
 from manytask.api import namespace_bp
 from manytask.config import ManytaskGroupConfig, ManytaskTaskConfig
-from manytask.course import CourseStatus, ProtectedBranchSettings
+from manytask.course import Course, CourseStatus, ProtectedBranchSettings
 from manytask.database import CourseNotEmptyError, UserIdentityConflictError
 from manytask.local_config import LocalConfig
 from manytask.mock_auth import MockAuthApi
@@ -89,7 +89,7 @@ def test_create_course_provisions_selected_private_template(app, mock_gitlab_oau
         patch("manytask.web.validate_csrf"),
         patch("manytask.web.check_course_creation_namespace_permission", return_value=(None, None, None, None)),
         patch.object(app.storage_api, "get_course_id_by_name", return_value=None, create=True),
-        patch.object(app.storage_api, "create_course", return_value=True, create=True) as create_course,
+        patch.object(app.storage_api, "create_course", wraps=app.storage_api.create_course) as create_course,
     ):
         set_session(client, build_test_session(include_manytask=True))
         response = client.post(
@@ -128,7 +128,7 @@ def test_create_course_configures_manytask_token(app: Any, mock_gitlab_oauth: An
         patch("manytask.web.validate_csrf"),
         patch("manytask.web.check_course_creation_namespace_permission", return_value=(None, None, None, None)),
         patch.object(app.storage_api, "get_course_id_by_name", return_value=None, create=True),
-        patch.object(app.storage_api, "create_course", return_value=True, create=True) as create_course,
+        patch.object(app.storage_api, "create_course", wraps=app.storage_api.create_course) as create_course,
     ):
         set_session(client, build_test_session(include_manytask=True))
         response = client.post(
@@ -241,9 +241,23 @@ def mock_storage_api(mock_course):  # noqa: C901
         def get_groups(*_args, **_kwargs):
             return []
 
-        @staticmethod
-        def get_course(_name):
-            return mock_course
+        def __init__(self) -> None:
+            super().__init__()
+            self.created_courses: dict[str, Course] = {}
+
+        def get_course(self, name):
+            return self.created_courses.get(name, mock_course)
+
+        def create_course(self, settings) -> bool:
+            self.created_courses[settings.course_name] = Course(settings)
+            return True
+
+        def advance_course_provisioning(self, course_name, step):
+            course = self.created_courses.get(course_name)
+            if course is None or course.provisioning is None:
+                return None
+            course.provisioning = step(course)
+            return course.provisioning
 
         @staticmethod
         def find_task(_course_name, task_name):

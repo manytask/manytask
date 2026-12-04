@@ -240,6 +240,9 @@ def make_test_stored_user():
 
 
 class MockCourseBase:
+    provisioning = None
+    private_repo = None
+
     def __init__(self):
         self.course_name = TEST_COURSE_NAME
         self.status = CourseStatus.IN_PROGRESS

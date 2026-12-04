@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import time
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from dataclasses import dataclass
 from hashlib import sha256
 from http import HTTPStatus
@@ -260,23 +260,45 @@ class GitLabApi(RmsApi, AuthApi):
         students_group: str,
         course_name: str,
         template_language: str | None = None,
+        *,
+        provisioning_id: str | None = None,
     ) -> None:
-        """Create a private project, optionally copying one profile from the maintained template."""
+        """Create a private project and optionally initialize it from a maintained language profile."""
         group = self._get_group_by_name(course_group)
-        course_group_object = group
-        segments = repo_path.split("/")
         full_path = f"{course_group}/{repo_path}"
-        for project in self._gitlab.projects.list(get_all=True, search=segments[-1]):
-            if project.path_with_namespace == full_path:
-                raise RmsApiException(f"Private repository {full_path} already exists")
+        marker = f"Manytask course setup {provisioning_id}" if provisioning_id else None
+        project = self._find_pending_private_project(full_path, marker)
+        template_files = (
+            self._get_course_template_files(template_language, full_path, public_repo, students_group, course_name)
+            if template_language is not None
+            else []
+        )
+        if project is None:
+            project = self._create_private_project(group, repo_path, marker)
 
-        template_files: list[dict[str, str]] = []
-        if template_language is not None:
-            template_files = self._get_course_template_files(
-                template_language, full_path, public_repo, students_group, course_name
-            )
+        try:
+            self._configure_registry_credentials(project, group, marker=marker)
+            if template_files:
+                self._initialize_private_template(project, template_files, template_language, marker)
+        except Exception:
+            if marker is None:
+                project.delete()
+            raise
 
-        for segment in segments[:-1]:
+    def _find_pending_private_project(self, path: str, marker: str | None) -> gitlab.v4.objects.Project | None:
+        for project in self._gitlab.projects.list(get_all=True, search=path.rsplit("/", 1)[-1]):
+            if project.path_with_namespace != path:
+                continue
+            if marker is not None and project.description == marker and project.visibility == "private":
+                return self._gitlab.projects.get(project.id)
+            raise RmsApiException(f"Private repository {path} already exists")
+        return None
+
+    def _create_private_project(
+        self, group: gitlab.v4.objects.Group, repo_path: str, marker: str | None
+    ) -> gitlab.v4.objects.Project:
+        *subgroups, name = repo_path.split("/")
+        for segment in subgroups:
             subgroup_path = f"{group.full_path}/{segment}"
             try:
                 group = self._get_group_by_name(subgroup_path)
@@ -284,41 +306,50 @@ class GitLabApi(RmsApi, AuthApi):
                 group = self._gitlab.groups.create(
                     {"name": segment, "path": segment, "parent_id": group.id, "visibility": "private"}
                 )
+        params = {
+            "name": name,
+            "path": name,
+            "namespace_id": group.id,
+            "visibility": "private",
+            "initialize_with_readme": True,
+            "auto_devops_enabled": False,
+        }
+        if marker is not None:
+            params["description"] = marker
+        return self._gitlab.projects.create(params)
 
-        project = self._gitlab.projects.create(
-            {
-                "name": segments[-1],
-                "path": segments[-1],
-                "namespace_id": group.id,
-                "visibility": "private",
-                "initialize_with_readme": True,
-                "auto_devops_enabled": False,
-            }
-        )
-        try:
-            self._configure_registry_credentials(project, course_group_object)
-            if template_files:
-                for action in template_files:
-                    if action["file_path"] == "README.md":
-                        action["action"] = "update"
-                project.commits.create(
-                    {
-                        "branch": project.default_branch or "main",
-                        "commit_message": f"Initialize {template_language} course from template",
-                        "actions": template_files,
-                    }
-                )
-        except Exception:
-            project.delete()
-            raise
+    def _initialize_private_template(
+        self,
+        project: gitlab.v4.objects.Project,
+        template_files: list[dict[str, str]],
+        language: str | None,
+        marker: str | None,
+    ) -> None:
+        branch = project.default_branch or "main"
+        message = f"Initialize {language} course from template"
+        if marker is not None:
+            message = f"{message}\n\n{marker}"
+            if project.commits.get(branch).message.rstrip() == message:
+                return
+        for action in template_files:
+            if action["file_path"] == "README.md":
+                action["action"] = "update"
+        project.commits.create({"branch": branch, "commit_message": message, "actions": template_files})
 
     def _configure_registry_credentials(
-        self, project: gitlab.v4.objects.Project, course_group: gitlab.v4.objects.Group
+        self,
+        project: gitlab.v4.objects.Project,
+        course_group: gitlab.v4.objects.Group,
+        *,
+        marker: str | None = None,
     ) -> None:
         """Create and distribute registry credentials for a newly created course repository."""
+        token_name = marker if marker is not None else "manytask-registry"
+        if marker is not None and self._registry_credentials_configured(project, course_group, token_name):
+            return
         deploy_token = project.deploytokens.create(
             {
-                "name": "manytask-registry",
+                "name": token_name,
                 "scopes": ["read_registry", "write_registry"],
             }
         )
@@ -331,6 +362,28 @@ class GitLabApi(RmsApi, AuthApi):
         docker_auth_config = json.dumps({"auths": {self._registry_host(): {"auth": auth}}}, separators=(",", ":"))
         course_group.variables.create({"key": "DOCKER_AUTH_CONFIG", "value": docker_auth_config})
         logger.info("Configured registry credentials for private course repository")
+
+    def _registry_credentials_configured(
+        self, project: gitlab.v4.objects.Project, group: gitlab.v4.objects.Group, token_name: str
+    ) -> bool:
+        try:
+            variable = group.variables.get("DOCKER_AUTH_CONFIG")
+        except GitlabGetError as exc:
+            if exc.response_code != HTTPStatus.NOT_FOUND:
+                raise
+            return False
+
+        for token in project.deploytokens.list(get_all=True):
+            if token.name != token_name:
+                continue
+            prefix = f"{token.username}:".encode()
+            try:
+                encoded = json.loads(variable.value)["auths"][self._registry_host()]["auth"]
+                if b64decode(encoded, validate=True).startswith(prefix):
+                    return True
+            except (TypeError, ValueError, KeyError):
+                break
+        raise RmsApiException("The course group already has different registry credentials")
 
     def _registry_host(self) -> str:
         host = urlsplit(self.web_base_url).hostname
@@ -537,15 +590,47 @@ class GitLabApi(RmsApi, AuthApi):
                     )
             raise
 
+    def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
+        try:
+            if is_group:
+                group = self._gitlab.groups.get(path)
+                return str(group.id) if group.full_path == path else None
+            project = self._gitlab.projects.get(path)
+            return str(project.id) if project.path_with_namespace == path else None
+        except GitlabGetError as exc:
+            if exc.response_code != HTTPStatus.NOT_FOUND:
+                raise
+            return None
+
     def configure_course_manytask_token(
-        self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
+        self,
+        public_repo: str,
+        students_group: str,
+        token: str,
+        private_repo: str | None = None,
+        *,
+        resume: bool = False,
     ) -> None:
         """Install the course token as a hidden, masked CI variable on its GitLab resources."""
         variable = {"key": "MANYTASK_TOKEN", "value": token, "masked": True, "masked_and_hidden": True}
         if private_repo is not None:
-            self._get_project_by_name(private_repo).variables.create(variable.copy())
-        self._get_project_by_name(public_repo).variables.create(variable.copy())
-        self._get_group_by_name(students_group).variables.create(variable.copy())
+            self._set_course_ci_variable(self._get_project_by_name(private_repo).variables, variable, resume=resume)
+        self._set_course_ci_variable(self._get_project_by_name(public_repo).variables, variable, resume=resume)
+        self._set_course_ci_variable(self._get_group_by_name(students_group).variables, variable, resume=resume)
+
+    @staticmethod
+    def _set_course_ci_variable(manager: Any, variable: dict[str, Any], *, resume: bool) -> None:
+        if resume:
+            try:
+                existing = manager.get(variable["key"])
+            except GitlabGetError as exc:
+                if exc.response_code != HTTPStatus.NOT_FOUND:
+                    raise
+            else:
+                if existing.value != variable["value"] or not existing.masked or not existing.hidden:
+                    raise RmsApiException("An RMS resource already has a different course token")
+                return
+        manager.create(variable.copy())
 
     def create_namespace_group(self, name: str, path: str, description: str | None = None) -> int:
         """Create a top-level GitLab group for a namespace.
@@ -668,7 +753,7 @@ class GitLabApi(RmsApi, AuthApi):
                 groups = self._gitlab.groups.list(get_all=True, search=course_slug)
 
             for group in groups:
-                if course_slug in {group.name, group.path}:
+                if group.path == course_slug and group.parent_id == parent_group_id:
                     logger.warning("The course group already exists for %s", course_slug)
                     return group.id
 

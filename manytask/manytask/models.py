@@ -11,7 +11,7 @@ from sqlalchemy.types import TypeDecorator
 
 from .course import Course as AppCourse
 from .course import CourseConfig as AppCourseConfig
-from .course import CourseRepository, CourseStatus, ManytaskDeadlinesType, ProtectedBranchSettings
+from .course import CourseProvisioning, CourseRepository, CourseStatus, ManytaskDeadlinesType, ProtectedBranchSettings
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +239,7 @@ class Course(Base):
     gitlab_course_students_group: Mapped[str]
     gitlab_default_branch: Mapped[str]
     private_repo: Mapped[Optional[dict[str, str]]] = mapped_column(JSON)
+    provisioning: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON(none_as_null=True))
 
     # ui parameters
     task_url_template: Mapped[str]
@@ -293,6 +294,7 @@ class Course(Base):
                 links=self.links,
                 deadlines_type=self.deadlines_type,
                 private_repo=CourseRepository(**self.private_repo) if self.private_repo else None,
+                provisioning=CourseProvisioning(**self.provisioning) if self.provisioning else None,
                 ci_config_path=self.ci_config_path,
                 protected_branches=[ProtectedBranchSettings(**branch) for branch in self.protected_branches]
                 if self.protected_branches

@@ -280,6 +280,8 @@ class SourceCraftApi(RmsApi):
         students_group: str,
         course_name: str,
         template_language: str | None = None,
+        *,
+        provisioning_id: str | None = None,
     ) -> None:
         raise RmsApiException("Private course repository creation is not supported on SourceCraft")
 
@@ -300,7 +302,13 @@ class SourceCraftApi(RmsApi):
         logger.info("Will skip students group creation, SourceCraft doesn't have user groups yet")
 
     def configure_course_manytask_token(
-        self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
+        self,
+        public_repo: str,
+        students_group: str,
+        token: str,
+        private_repo: str | None = None,
+        *,
+        resume: bool = False,
     ) -> None:
         """SourceCraft course CI variables are not managed by this adapter."""
 

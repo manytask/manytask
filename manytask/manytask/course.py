@@ -65,6 +65,23 @@ class CourseRepository:
     url: str
 
 
+@dataclass(frozen=True)
+class CourseProvisioning:
+    parent_group_id: int | None
+    course_slug: str
+    private_repo_path: str | None
+    template_language: str | None
+    operation_id: str
+    resources: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def next_step(self) -> str:
+        stages = ["course group", "public repository", "students group"]
+        if self.private_repo_path is not None:
+            stages.append("private repository")
+        return next((stage for stage in stages if stage not in self.resources), "CI variables")
+
+
 @dataclass
 class CourseConfig:
     """Configuration for Course settings."""
@@ -90,6 +107,7 @@ class CourseConfig:
     ci_config_path: Optional[str] = None
     protected_branches: Optional[list[ProtectedBranchSettings]] = None
     private_repo: CourseRepository | None = None
+    provisioning: CourseProvisioning | None = None
 
 
 class Course:
@@ -120,6 +138,7 @@ class Course:
         self.task_url_template = config.task_url_template
         self.links = config.links
         self.private_repo = config.private_repo
+        self.provisioning = config.provisioning
 
         self.__ci_config_path = config.ci_config_path
         self.__protected_branches = config.protected_branches
