@@ -103,6 +103,12 @@ You need to create a public repository with students assignments and group where
 1. Create public (or internal) repository with course assignments (to fork students repo from)
    Naming example: `python/public-[YEAR]-[fall/spring]`  
 
+   When Manytask creates the public repository, it sets the GitLab Container
+   Registry to **Only Project Members**. When provisioning an existing public
+   repository, Manytask changes an enabled registry to **Only Project Members**
+   and preserves a disabled registry. For manually managed repositories that
+   host private grading images, select **Only Project Members** in GitLab.
+
    * In the CI-CD settings:
      * Disable "Public pipelines" to hide private tests logs
      * Enable "Auto-cancel redundant, pending pipelines"
