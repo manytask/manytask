@@ -73,6 +73,11 @@
                     <input type="text" class="form-control" id="default_branch" name="default_branch" value="main" required>
                 </div>
                 {% if rms == 'gitlab' %}
+                <div class="mb-3" id="existing-private-repo-options">
+                    <label for="existing_private_repo" class="form-label">Existing private repository</label>
+                    <input type="text" class="form-control" id="existing_private_repo" name="existing_private_repo">
+                    <div class="form-text">Optional. Enter a GitLab URL or full project path. Maintainer access is required.</div>
+                </div>
                 <div class="mb-3 form-check">
                     <input type="checkbox" class="form-check-input" id="create_private_repo" name="create_private_repo">
                     <label class="form-check-label" for="create_private_repo">Create private repository</label>
@@ -140,6 +145,8 @@ document.addEventListener('DOMContentLoaded', function () {
     const privateRepoCheckbox = document.getElementById('create_private_repo');
     if (privateRepoCheckbox) {
         const options = document.getElementById('private-repo-options');
+        const existingRepo = document.getElementById('existing_private_repo');
+        const existingRepoOptions = document.getElementById('existing-private-repo-options');
         const path = document.getElementById('private_repo_path');
         const fromTemplate = document.getElementById('use_course_template');
         const languageOptions = document.getElementById('template-language-options');
@@ -150,6 +157,8 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         updatePrivateRepoOptions = function () {
             options.hidden = !privateRepoCheckbox.checked;
+            existingRepoOptions.hidden = privateRepoCheckbox.checked;
+            existingRepo.disabled = privateRepoCheckbox.checked;
             path.required = privateRepoCheckbox.checked;
             languageOptions.hidden = !privateRepoCheckbox.checked || !fromTemplate.checked;
             language.required = privateRepoCheckbox.checked && fromTemplate.checked;

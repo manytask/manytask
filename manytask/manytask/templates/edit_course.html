@@ -135,6 +135,13 @@
                         conditions are laid out
                     </div>
                 </div>
+                {% if course.private_repo %}
+                <div class="mb-3">
+                    <div class="form-label">Verified private repository</div>
+                    <a href="{{ course.private_repo.url }}">{{ course.private_repo.path }}</a>
+                    <div class="form-text">Set the course token in the repository's CI/CD variables.</div>
+                </div>
+                {% endif %}
                 <div class="mb-3">
                     <label for="gitlab_course_students_group" class="form-label">GitLab Students Group</label>
                     <input type="text" class="form-control" id="gitlab_course_students_group" name="gitlab_course_students_group" value="{{ course.gitlab_course_students_group }}" placeholder="test-course/private-repo" formnovalidate>

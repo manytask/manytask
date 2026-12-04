@@ -30,7 +30,7 @@ from .auth import (
     valid_manytask_session,
     valid_rms_session,
 )
-from .course import Course, CourseConfig, CourseStatus, get_current_time
+from .course import Course, CourseConfig, CourseRepository, CourseStatus, get_current_time
 from .database import (
     UNBOUND_INSTANCE_ADMIN_AUTH_ID,
     UNBOUND_INSTANCE_ADMIN_RMS_ID,
@@ -75,6 +75,69 @@ def _private_repo_form_error(
     if use_template and language not in {"python", "cpp", "bash", "go", "rust"}:
         return "Select a supported programming language"
     return None
+
+
+def _render_course_creation(app: CustomFlask, error_message: str | None = None) -> str:
+    return render_template(
+        app.create_course_template,
+        generated_token=generate_token_hex(24),
+        error_message=error_message,
+        rms=app.app_config.rms,
+        labels=app.create_course_labels,
+    )
+
+
+def _resolve_private_course_binding(
+    app: CustomFlask,
+    address: str,
+    create_private_repo: bool,
+    course_slug: str,
+    public_repo: str,
+    students_group: str,
+    parent_id: int | None,
+) -> CourseRepository | None:
+    if not address:
+        return None
+    if create_private_repo:
+        raise RmsApiException("Choose either an existing private repository or creation from scratch")
+    course_group = public_repo.rpartition("/")[0]
+    if app.app_config.rms != "gitlab" or course_group.rsplit("/", 1)[-1] != course_slug:
+        raise RmsApiException("Select an existing private repository under the selected GitLab course group")
+    if students_group.rpartition("/")[0] != course_group:
+        raise RmsApiException("The students group must belong to the course group")
+    private_repo = app.rms_api.verify_private_course_repository(
+        address, course_group, parent_id, session["rms"]["rms_id"]
+    )
+    if private_repo.path == public_repo or private_repo.path.startswith(f"{students_group}/"):
+        raise RmsApiException("Select a private repository separate from the public repository and students group")
+    return private_repo
+
+
+def _provision_course_resources(
+    app: CustomFlask,
+    settings: CourseConfig,
+    parent_group_id: int | None,
+    course_slug: str,
+    private_repo_path: str | None,
+    template_language: str | None,
+) -> None:
+    rms = app.rms_api
+    course_group = settings.gitlab_course_group
+    public_repo = settings.gitlab_course_public_repo
+    students_group = settings.gitlab_course_students_group
+    course_group_id = rms.create_course_group(parent_group_id, settings.course_name, course_slug)
+    rms.create_public_repo(course_group, public_repo)
+    rms.create_students_group(students_group, parent_group_id=course_group_id)
+    if private_repo_path is not None:
+        rms.create_private_repo(
+            course_group, private_repo_path, public_repo, students_group, settings.course_name, template_language
+        )
+    rms.configure_course_manytask_token(
+        public_repo,
+        students_group,
+        settings.token,
+        f"{course_group}/{private_repo_path}" if private_repo_path is not None else None,
+    )
 
 
 def _manytask_username_is_claimed(app: CustomFlask, username: str) -> bool:
@@ -683,34 +746,16 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             validate_csrf(request.form.get("csrf_token"))
         except ValidationError as e:
             app.logger.error("CSRF validation failed: %s", e)
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message="CSRF Error",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, "CSRF Error")
 
         namespace_id_str = request.form.get("namespace_id", "").strip()
         if not namespace_id_str:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message="Namespace is required",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, "Namespace is required")
 
         try:
             namespace_id = int(namespace_id_str)
         except ValueError:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message="Invalid namespace ID",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, "Invalid namespace ID")
 
         username = session["manytask"]["username"]
         is_instance_admin = check_if_current_user_is_instance_admin(app)
@@ -719,13 +764,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             app.storage_api, namespace_id, username, is_instance_admin
         )
         if error is not None:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message=error,
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, error)
 
         course_name = request.form["unique_course_name"].strip()
         gitlab_course_group = request.form["course_group"].strip()
@@ -734,6 +773,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
 
         create_private_repo = request.form.get("create_private_repo") == "on"
         private_repo_full_path = request.form.get("private_repo_path", "").strip()
+        existing_private_repo = request.form.get("existing_private_repo", "").strip()
         use_template = request.form.get("use_course_template") == "on"
         template_language = request.form.get("template_language", "").strip()
 
@@ -749,76 +789,31 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
                 template_language,
             )
             if private_repo_error:
-                return render_template(
-                    app.create_course_template,
-                    generated_token=generate_token_hex(24),
-                    error_message=private_repo_error,
-                    rms=app.app_config.rms,
-                    labels=app.create_course_labels,
-                )
+                return _render_course_creation(app, private_repo_error)
 
         # Compute full path for course group from public repo path
         # e.g., "hse4-namespace/hse4-this-is-hell-3/public-2025-fall" -> "hse4-namespace/hse4-this-is-hell-3"
         private_repo_path = private_repo_full_path.removeprefix(f"{gitlab_course_group_full_path}/")
         conflict = get_course_creation_conflict(app.storage_api, course_name, gitlab_course_group_full_path)
         if conflict is not None:
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message=conflict,
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
+            return _render_course_creation(app, conflict)
 
-        course_token = request.form["token"]
+        parent_group_id = namespace.gitlab_group_id if namespace else None
+        course_slug = gitlab_course_group.rsplit("/", 1)[-1]
         try:
-            logger.info(
-                "Creating GitLab course group: %s (full path: %s)",
-                sanitize_log_data(gitlab_course_group),
-                sanitize_log_data(gitlab_course_group_full_path),
-            )
-            course_group_id = app.rms_api.create_course_group(
-                parent_group_id=namespace.gitlab_group_id if namespace else None,
-                course_name=course_name,
-                course_slug=gitlab_course_group.split("/")[-1] if "/" in gitlab_course_group else gitlab_course_group,
-            )
-            logger.info("Created course group with id=%s", course_group_id)
-
-            logger.info("Creating public repo: %s", sanitize_log_data(gitlab_course_public_repo))
-            app.rms_api.create_public_repo(gitlab_course_group_full_path, gitlab_course_public_repo)
-            logger.info("Created public repo")
-
-            logger.info("Creating students group: %s", sanitize_log_data(gitlab_course_students_group))
-            app.rms_api.create_students_group(gitlab_course_students_group, parent_group_id=course_group_id)
-            logger.info("Created students group")
-
-            if create_private_repo:
-                app.rms_api.create_private_repo(
-                    gitlab_course_group_full_path,
-                    private_repo_path,
-                    gitlab_course_public_repo,
-                    gitlab_course_students_group,
-                    course_name,
-                    template_language if use_template else None,
-                )
-
-            app.rms_api.configure_course_manytask_token(
+            private_repo = _resolve_private_course_binding(
+                app,
+                existing_private_repo,
+                create_private_repo,
+                course_slug,
                 gitlab_course_public_repo,
                 gitlab_course_students_group,
-                course_token,
-                private_repo_full_path if create_private_repo else None,
+                parent_group_id,
             )
+        except RmsApiException as exc:
+            return _render_course_creation(app, str(exc))
 
-        except Exception as e:
-            logger.error("Failed to create GitLab resources: %s", str(e), exc_info=True)
-            return render_template(
-                app.create_course_template,
-                generated_token=generate_token_hex(24),
-                error_message=f"Failed to create GitLab resources: {str(e)}",
-                rms=app.app_config.rms,
-                labels=app.create_course_labels,
-            )
-
+        course_token = request.form["token"]
         settings = CourseConfig(
             course_name=course_name,
             namespace_id=None if namespace_id == 0 else namespace_id,
@@ -829,6 +824,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             registration_secret=request.form["registration_secret"],
             token=course_token,
             show_allscores=request.form.get("show_allscores", "off") == "on",
+            private_repo=private_repo,
             links=(
                 {
                     "Private repository": (
@@ -840,24 +836,26 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             ),
         )
 
+        try:
+            _provision_course_resources(
+                app,
+                settings,
+                parent_group_id,
+                course_slug,
+                private_repo_path if create_private_repo else None,
+                template_language if use_template else None,
+            )
+        except Exception as exc:
+            logger.error("Course repository provisioning failed (%s)", type(exc).__name__)
+            return _render_course_creation(app, "Failed to provision course repositories. Check the RMS settings.")
+
         if app.storage_api.create_course(settings):
             logger.info("Successfully created new course: %s", settings.course_name)
             return redirect(url_for("course.course_page", course_name=settings.course_name))
 
-        return render_template(
-            app.create_course_template,
-            generated_token=generate_token_hex(24),
-            error_message=f"Course '{settings.course_name}' already exists.",
-            rms=app.app_config.rms,
-            labels=app.create_course_labels,
-        )
+        return _render_course_creation(app, f"Course '{settings.course_name}' already exists.")
 
-    return render_template(
-        app.create_course_template,
-        generated_token=generate_token_hex(24),
-        rms=app.app_config.rms,
-        labels=app.create_course_labels,
-    )
+    return _render_course_creation(app)
 
 
 @instance_admin_bp.route("/courses/<course_name>/edit", methods=["GET", "POST"])
@@ -892,6 +890,7 @@ def edit_course(course_name: str) -> ResponseReturnValue:
             status=CourseStatus(request.form["course_status"]),
             task_url_template=course.task_url_template,
             links=course.links,
+            private_repo=course.private_repo,
             deadlines_type=course.deadlines_type,
         )
 

@@ -2,7 +2,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
 from .abstract import RmsApi, RmsApiException, RmsUser
-from .course import ProtectedBranchSettings
+from .course import CourseRepository, ProtectedBranchSettings
 
 
 @dataclass
@@ -99,6 +99,20 @@ class MockRmsApi(RmsApi):
         project = MockRmsProject(name=segments[-1], group=parent_group)
         self.projects[full_path] = project
         self.groups[parent_group].projects[segments[-1]] = project
+
+    def verify_private_course_repository(
+        self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
+    ) -> CourseRepository:
+        path = repository_address.removeprefix(f"{self.base_url.rstrip('/')}/").rstrip("/").removesuffix(".git")
+        project = self.projects.get(path)
+        if (
+            project is None
+            or project.visibility != "private"
+            or not path.startswith(f"{course_group}/")
+            or rms_user_id not in project.members
+        ):
+            raise RmsApiException("The private repository or your membership could not be verified")
+        return CourseRepository(id=path, path=path, url=f"{self.base_url.rstrip('/')}/{path}")
 
     def create_students_group(
         self,

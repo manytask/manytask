@@ -21,7 +21,7 @@ from authlib.integrations.flask_client import OAuth
 from gitlab.exceptions import GitlabAuthenticationError, GitlabCreateError, GitlabGetError
 
 from .abstract import AuthApi, AuthenticatedUser, RmsApi, RmsApiException, RmsUser
-from .course import ProtectedBranchSettings
+from .course import CourseRepository, ProtectedBranchSettings
 from .utils.generic import check_oauth_authenticated
 
 logger = logging.getLogger(__name__)
@@ -445,6 +445,36 @@ class GitLabApi(RmsApi, AuthApi):
             .replace("sandbox/public", public_repo)
             .replace("sandbox/private", private_repo)
         )
+
+    def verify_private_course_repository(
+        self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
+    ) -> CourseRepository:
+        base = self.web_base_url.rstrip("/")
+        address = repository_address.strip()
+        path = address.removeprefix(f"{base}/").rstrip("/").removesuffix(".git")
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)+", path):
+            raise RmsApiException("Enter a repository URL from this GitLab instance or its full project path")
+        if not path.startswith(f"{course_group}/"):
+            raise RmsApiException("The private repository must belong to the course group")
+
+        try:
+            group = self._gitlab.groups.get(course_group)
+            project = self._gitlab.projects.get(path)
+            member = project.members_all.get(_validate_and_convert_user_id(rms_user_id))
+        except GitlabGetError as exc:
+            raise RmsApiException("The private repository or your GitLab membership could not be verified") from exc
+
+        if (
+            group.full_path != course_group
+            or group.parent_id != parent_group_id
+            or project.path_with_namespace != path
+            or project.namespace["kind"] != "group"
+            or project.visibility != "private"
+        ):
+            raise RmsApiException("The private repository must belong to the selected course group and namespace")
+        if member.access_level < gitlab.const.AccessLevel.MAINTAINER:
+            raise RmsApiException("GitLab Maintainer access is required to attach the private repository")
+        return CourseRepository(id=str(project.id), path=path, url=f"{base}/{path}")
 
     def create_students_group(
         self, course_students_group: str, parent_group_id: int | None = None

@@ -671,6 +671,7 @@ class DataBaseApi(StorageApi):
                     gitlab_default_branch=settings_config.gitlab_default_branch,
                     task_url_template=settings_config.task_url_template,
                     links=settings_config.links,
+                    private_repo=asdict(settings_config.private_repo) if settings_config.private_repo else None,
                     deadlines_type=settings_config.deadlines_type,
                 )
                 logger.info("Successfully created course '%s'", settings_config.course_name)

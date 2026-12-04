@@ -6,7 +6,7 @@ from typing import Any, Callable, Iterable
 from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
-from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
+from .course import Course, CourseConfig, CourseRepository, CourseStatus, ProtectedBranchSettings
 
 
 @dataclass
@@ -421,6 +421,12 @@ class RmsApi(ABC):
         course_name: str,
         template_language: str | None = None,
     ) -> None: ...
+
+    @abstractmethod
+    def verify_private_course_repository(
+        self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
+    ) -> CourseRepository:
+        """Resolve a private repository and verify the actor can maintain it for this course."""
 
     @abstractmethod
     def create_students_group(

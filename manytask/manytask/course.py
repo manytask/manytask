@@ -58,6 +58,13 @@ def resolve_effective_protected_branches(
     ]
 
 
+@dataclass(frozen=True)
+class CourseRepository:
+    id: str
+    path: str
+    url: str
+
+
 @dataclass
 class CourseConfig:
     """Configuration for Course settings."""
@@ -82,6 +89,7 @@ class CourseConfig:
 
     ci_config_path: Optional[str] = None
     protected_branches: Optional[list[ProtectedBranchSettings]] = None
+    private_repo: CourseRepository | None = None
 
 
 class Course:
@@ -111,6 +119,7 @@ class Course:
 
         self.task_url_template = config.task_url_template
         self.links = config.links
+        self.private_repo = config.private_repo
 
         self.__ci_config_path = config.ci_config_path
         self.__protected_branches = config.protected_branches

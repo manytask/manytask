@@ -23,7 +23,7 @@ from yandex.cloud.iam.v1.yandex_passport_user_account_service_pb2_grpc import Ya
 from yandexcloud._sdk import SDK
 
 from .abstract import RmsApi, RmsApiException, RmsUser
-from .course import ProtectedBranchSettings
+from .course import CourseRepository, ProtectedBranchSettings
 from .utils.sourcecraft import normalize_string
 
 logger = logging.getLogger(__name__)
@@ -282,6 +282,11 @@ class SourceCraftApi(RmsApi):
         template_language: str | None = None,
     ) -> None:
         raise RmsApiException("Private course repository creation is not supported on SourceCraft")
+
+    def verify_private_course_repository(
+        self, repository_address: str, course_group: str, parent_group_id: int | None, rms_user_id: str
+    ) -> CourseRepository:
+        raise RmsApiException("Attaching existing private course repositories is not supported on SourceCraft")
 
     def create_students_group(
         self,

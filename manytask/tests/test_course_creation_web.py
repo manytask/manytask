@@ -45,3 +45,47 @@ def test_course_creation_form_rejects_registered_resources_before_rms_setup(
     assert response.status_code == HTTPStatus.OK
     assert b"already exists" in response.data if duplicate_name else b"already used" in response.data
     create_group.assert_not_called()
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_course_creation_binds_only_an_authorized_existing_private_repository(
+    app, mock_gitlab_oauth, authorized
+) -> None:
+    app.storage_api.stored_user.instance_admin = True
+    app.oauth = mock_gitlab_oauth
+    rms = app.rms_api
+    rms.create_private_repo("new-course", "existing-private", "new-course/public", "new-course/students", "new-course")
+    existing = rms.projects["new-course/existing-private"]
+    if authorized:
+        existing.members.append("1")
+    with (
+        app.test_client() as client,
+        patch("manytask.web.validate_csrf"),
+        patch.object(app.storage_api, "get_course_id_by_name", create=True, return_value=None),
+        patch.object(app.storage_api, "create_course", create=True, return_value=True) as create_course,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.post(
+            "/instance_admin/courses/new",
+            data={
+                "namespace_id": "0",
+                "unique_course_name": "new-course",
+                "course_group": "new-course",
+                "course_public_repo": "new-course/public",
+                "course_students_group": "new-course/students",
+                "default_branch": "main",
+                "registration_secret": "secret",
+                "token": "token",
+                "existing_private_repo": "new-course/existing-private",
+            },
+        )
+
+    assert existing.ci_variables == {}
+    if authorized:
+        assert response.status_code == HTTPStatus.FOUND
+        assert create_course.call_args.args[0].private_repo.path == "new-course/existing-private"
+    else:
+        assert response.status_code == HTTPStatus.OK
+        assert b"membership could not be verified" in response.data
+        assert "new-course/public" not in rms.projects
+        create_course.assert_not_called()

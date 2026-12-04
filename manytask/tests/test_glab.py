@@ -967,3 +967,35 @@ def test_grant_student_access_propagates_membership_lookup_failure(
     student_project.members.create.assert_not_called()
     public_project.members_all.get.assert_not_called()
     public_project.members.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("address", "parent_id", "access", "actual_path", "visibility", "matches"),
+    [
+        ("namespace/course/private", 41, const.AccessLevel.MAINTAINER, "namespace/course/private", "private", True),
+        ("namespace/course/private", 42, const.AccessLevel.OWNER, "namespace/course/private", "private", False),
+        ("namespace/course/private", 41, const.AccessLevel.DEVELOPER, "namespace/course/private", "private", False),
+        ("namespace/course/private", 41, const.AccessLevel.OWNER, "namespace/course/renamed", "private", False),
+        ("namespace/course/private", 41, const.AccessLevel.OWNER, "namespace/course/private", "public", False),
+        ("https://another.example/namespace/course/private", 41, 50, "namespace/course/private", "private", False),
+    ],
+)
+def test_verify_private_course_repository(gitlab, address, parent_id, access, actual_path, visibility, matches) -> None:
+    gitlab._gitlab.groups.get.return_value = MagicMock(full_path="namespace/course", parent_id=41)
+    project = create_mock_gitlab_project(57, actual_path)
+    project.visibility = visibility
+    project.namespace = {"kind": "group"}
+    project.members_all.get.side_effect = None
+    project.members_all.get.return_value = MagicMock(access_level=access)
+    gitlab._gitlab.projects.get.return_value = project
+    if matches:
+        repo = gitlab.verify_private_course_repository(
+            f"{gitlab.web_base_url}/{address}.git", "namespace/course", parent_id, "1"
+        )
+        assert repo.id == "57"
+        assert repo.path == actual_path
+        assert repo.url == f"{gitlab.web_base_url}/{actual_path}"
+    else:
+        with pytest.raises(RmsApiException):
+            gitlab.verify_private_course_repository(address, "namespace/course", parent_id, "1")
+    gitlab._gitlab.projects.create.assert_not_called()
