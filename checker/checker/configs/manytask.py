@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -76,16 +76,55 @@ class ManytaskGroupConfig(CustomBaseModel):
     def name(self) -> str:
         return self.group
 
+    def get_deadline(self, value: datetime | timedelta) -> datetime:
+        return self.start + value if isinstance(value, timedelta) else value
+
     def get_percents_before_deadline(self) -> dict[float, datetime]:
         return {
-            percent: date_or_delta if isinstance(date_or_delta, datetime) else self.start + date_or_delta
-            for percent, date_or_delta in zip([1.0, *self.steps.keys()], [*self.steps.values(), self.end])
+            percent: self.get_deadline(date_or_delta)
+            for percent, date_or_delta in zip(
+                [1.0, *self.steps.keys()], [*self.steps.values(), self.end]
+            )
         }
+
+    def get_current_percent_multiplier(
+        self, now: datetime, deadlines_type: ManytaskDeadlinesType
+    ) -> float:
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=self.start.tzinfo)
+        if now.tzinfo is not None:
+            now = now.astimezone(UTC)
+        if now < self.start or now >= self.get_deadline(self.end):
+            return 0.0
+
+        previous_date, previous_percent = self.start, 1.0
+        for percent, value in self.steps.items():
+            date = self.get_deadline(value)
+            if now < date:
+                if deadlines_type == ManytaskDeadlinesType.HARD:
+                    return previous_percent
+                # Measure elapsed time across changes in the course's UTC offset.
+                if previous_date.tzinfo is not None:
+                    previous_date = previous_date.astimezone(UTC)
+                elapsed = (now - previous_date).total_seconds()
+                fraction = elapsed / (date - previous_date).total_seconds()
+                return previous_percent * (1 - fraction) + percent * fraction
+            previous_date, previous_percent = date, percent
+        return previous_percent
 
     def replace_timezone(self, timezone: ZoneInfo) -> None:
         self.start = self.start.replace(tzinfo=timezone)
-        self.end = self.end.replace(tzinfo=timezone) if isinstance(self.end, datetime) else self.end
-        self.steps = {k: v.replace(tzinfo=timezone) for k, v in self.steps.items() if isinstance(v, datetime)}
+        self.end = (
+            self.end.replace(tzinfo=timezone)
+            if isinstance(self.end, datetime)
+            else self.end
+        )
+        self.steps = {
+            percent: value.replace(tzinfo=timezone)
+            if isinstance(value, datetime)
+            else value
+            for percent, value in self.steps.items()
+        }
 
     @model_validator(mode="after")
     def check_dates(self) -> "ManytaskGroupConfig":
@@ -125,7 +164,7 @@ class ManytaskDeadlinesConfig(CustomBaseModel):
 
     # Note: use Optional/Union[...] instead of ... | None as pydantic does not support | in older python versions
     deadlines: ManytaskDeadlinesType = ManytaskDeadlinesType.HARD
-    window: Optional[int] = None  # interpolation window (in days) used for ManytaskDeadlinesType.INTERPOLATE
+    window: Optional[int] = None  # Accepted for compatibility with older interpolated schedules.
     max_submissions: Optional[int] = None
     submission_penalty: float = 0
 
@@ -199,14 +238,6 @@ class ManytaskDeadlinesConfig(CustomBaseModel):
     def check_valid_deadline(self) -> "ManytaskDeadlinesConfig":
         if self.window is not None and self.deadlines != ManytaskDeadlinesType.INTERPOLATE:
             raise ValueError("window can be applied only with interpolate deadline type")
-        if self.deadlines == ManytaskDeadlinesType.INTERPOLATE:
-            for group in self.schedule:
-                steps = group.get_percents_before_deadline()
-                left_bound = list(steps.values())[:-1]
-                right_bound = list(steps.values())[1:]
-                for left, right in zip(left_bound, right_bound):
-                    if left + timedelta(days=self.window or 0) > right:
-                        raise ValueError("window is too large")
         return self
 
     def get_groups(

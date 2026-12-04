@@ -512,7 +512,6 @@ class TestManytaskDeadlinesConfig:
             (0, "interpolate"),
             (-5, "interpolate"),
             (-5, "hard"),
-            (100, "interpolate"),  # too large (start + window > step.date)
         ],
     )
     def test_not_valid_window(self, window, deadline) -> None:
@@ -538,6 +537,7 @@ class TestManytaskDeadlinesConfig:
         [
             (None, "hard"),
             (7, "interpolate"),
+            (100, "interpolate"),
         ],
     )
     def test_valid_window(self, window, deadline) -> None:

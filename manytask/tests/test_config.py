@@ -1,7 +1,27 @@
+from datetime import datetime
+from pathlib import Path
+
 import pytest
+import yaml
 from pydantic import ValidationError
 
-from manytask.config import ManytaskRmsConfig, ProtectedBranchConfig
+from manytask.config import ManytaskDeadlinesConfig, ManytaskRmsConfig, ProtectedBranchConfig
+
+
+@pytest.mark.parametrize("mode", ["hard", "interpolate"])
+def test_deadline_scoring_matches_checker_examples(mode: str) -> None:
+    fixture = Path(__file__).resolve().parents[2] / "checker/tests/configs/deadline_scoring.yml"
+    schedule = yaml.safe_load(fixture.read_text())
+    examples = schedule.pop("examples")
+    deadlines = ManytaskDeadlinesConfig.model_validate({**schedule, "deadlines": mode})
+    task_groups = {task.name: group for group in deadlines.groups for task in group.tasks}
+    for task, cases in examples.items():
+        for timestamp, hard, interpolated in cases:
+            expected = hard if mode == "hard" else interpolated
+            actual = task_groups[task].get_current_percent_multiplier(
+                datetime.fromisoformat(timestamp), deadlines.deadlines
+            )
+            assert actual == expected, (task, timestamp)
 
 
 def test_protected_branch_config_defaults():

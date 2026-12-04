@@ -107,8 +107,12 @@ deadlines:
 
 | Mode | Behaviour |
 |---|---|
-| `hard` | Full score is awarded before the deadline; zero after. Each `step` defines an intermediate hard cutoff at a reduced multiplier. |
-| `interpolate` | Score is linearly interpolated between steps. Students receive a continuously decreasing score as time passes. |
+| `hard` | Each step's multiplier takes effect at its exact timestamp and holds until the next boundary. |
+| `interpolate` | The multiplier changes linearly from 100% at `start` to the first step, then between consecutive steps. The checker accepts the legacy `window` setting and uses the scheduled intervals for scoring. |
+
+Both modes award zero before `start` and from `end` onward. After the last step, its
+multiplier holds until `end`. A group without steps awards full credit from
+`start` (inclusive) to `end` (exclusive).
 
 
 ## `schedule` group {#schedule-group}
@@ -154,6 +158,9 @@ steps:
 - All step deadlines must be after `start` and before `end`.
 - In `hard` mode: each step is a hard cutoff — the multiplier drops instantly at the step deadline.
 - In `interpolate` mode: score is linearly interpolated between consecutive step boundaries.
+
+If a course previously uploaded steps given as durations, upload its `.manytask.yml`
+again after upgrading the server to restore those steps in the stored schedule.
 
 ### Date and timedelta formats
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -83,12 +83,9 @@ def test_pipeline_execution_order_and_reporting(
     course.get_group_for_task.return_value = None
     group = mocker.Mock()
     group.tasks = tasks
-    group.get_percents_before_deadline.return_value = {
-        1.0: TIMESTAMP + timedelta(days=1)
-    }
+    group.get_current_percent_multiplier.return_value = 1.0
     course.manytask_config.deadlines.get_groups.return_value = [group]
     course.manytask_config.deadlines.deadlines = ManytaskDeadlinesType.HARD
-    course.manytask_config.deadlines.window = 0
     config = CheckerConfig.model_validate(
         {
             "version": 1,
