@@ -136,6 +136,28 @@ Restart the application to apply migrations:
 sudo docker restart test-manytask
 ```
 
+### Reviewing completion flags after an earlier upgrade
+
+Earlier versions of migration `d2e3f4a5b6c7` marked zero-score submissions as solved
+when the task threshold was zero. Alembic applies each revision once. On an installation
+that already ran this migration, use the following query to list zero-score completions:
+
+```sql
+SELECT c.name AS course, u.username, t.name AS task
+FROM grades AS g
+JOIN tasks AS t ON t.id = g.task_id
+JOIN users_on_courses AS uc ON uc.id = g.user_on_course_id
+JOIN courses AS c ON c.id = uc.course_id
+JOIN users AS u ON u.id = uc.user_id
+WHERE g.score = 0 AND g.is_solved
+ORDER BY c.name, u.username, t.name;
+```
+
+The same flag records manual credit and credit earned before a score reduction.
+Check the listed entries against a pre-upgrade backup or the course staff's records.
+For each confirmed error, clear **Is solved** in the course score table.
+See [Editing scores and completion](../03_teachers/07_running_course.md#editing-scores-and-completion).
+
 ---
 
 ## 7.1 GitLab with an External PostgreSQL (Optional)
