@@ -104,6 +104,31 @@ def _export(command: str, relative_target: str, *, dry_run: bool) -> Result:
     return CliRunner().invoke(cli, args)
 
 
+@pytest.mark.parametrize("relative_target", ["course", ".", "source-link", "COURSE"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_public_export_rejects_source_or_ancestor_before_cleanup(
+    tmp_path: Path, relative_target: str, dry_run: bool
+) -> None:
+    source = _create_course(tmp_path)
+    target = tmp_path / relative_target
+    if relative_target == "source-link":
+        target.symlink_to(source, target_is_directory=True)
+    if relative_target == "COURSE" and not target.exists():
+        pytest.skip("Case-sensitive filesystem has no alias for the source directory")
+
+    (tmp_path / "sibling.txt").write_text("keep this file too")
+    before = _files(tmp_path)
+    args = ["export", str(source), str(target)]
+    if dry_run:
+        args.append("--dry-run")
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 2, (result.output, result.exception)
+    assert "must not be the source directory or one of its parents" in result.output
+    assert _files(tmp_path) == before
+
+
 @pytest.mark.parametrize("command", ["export", "export-private"])
 @pytest.mark.parametrize("dry_run", [False, True])
 @pytest.mark.parametrize(
