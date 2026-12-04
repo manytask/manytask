@@ -26,17 +26,6 @@ private images. A registry set to **Only Project Members** requires Reporter
 or higher to pull with a personal account. The role applies to the student's
 GitLab identity. Jobs can also use any registry credentials they inherit.
 
-When upgrading an existing course, review students' effective memberships on
-the public repository. Change previous direct student Reporter grants to Planner
-and review higher or inherited grants at their source. Enrollment preserves
-existing higher access, including staff roles.
-
-When Manytask provisions a private teacher repository, it currently puts its
-registry deploy token (`read_registry` and `write_registry`) in the course
-group's `DOCKER_AUTH_CONFIG`. To keep these credentials out of student jobs,
-scope the release credentials to the teacher project and configure registry
-authentication for the grading runner separately.
-
 1. Run self-hosted gitlab instance (separate server)  
 
 2. Create admin (to create new users) gitlab account for manytask in [gitlab admin area -> users](https://gitlab.manytask.org/admin/users)
