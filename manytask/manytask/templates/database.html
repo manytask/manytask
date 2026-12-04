@@ -128,6 +128,7 @@
 
     <script src="https://cdn.jsdelivr.net/npm/tabulator-tables@5/dist/js/tabulator.min.js"></script>
     <script src="{{ url_for('static', filename='js/tabulator-theme.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/gradebook-csv.js') }}"></script>
     <script src="{{ url_for('static', filename='js/search-normalize.js') }}"></script>
     <link href="https://cdn.jsdelivr.net/npm/tabulator-tables@5/dist/css/tabulator.min.css" rel="stylesheet"
           id="light-theme">
@@ -859,61 +860,7 @@
 
                                 try {
 
-                                    const table = window.tabulatorTable;
-
-                                    // Get current data with all calculated values
-                                    const currentData = table.getData();
-
-
-                                    // Get visible columns
-                                    const visibleColumns = table.getColumns()
-                                        .filter(col => col.isVisible())
-                                        .map(col => col.getField());
-
-
-                                    // Prepare data for export
-                                    const exportData = currentData.map(row => {
-                                        const exportRow = {};
-                                        visibleColumns.forEach(field => {
-                                            if (field.endsWith('_collapsed')) {
-
-                                                const groupName = field.replace('_collapsed', '');
-                                                const groupCol = table.getColumn(field);
-                                                if (groupCol) {
-                                                    const cell = groupCol.getCells().find(c =>
-                                                        c.getRow().getData().username === row.username
-                                                    );
-                                                    if (cell) {
-                                                        exportRow[field] = parseInt(cell.getValue()) || 0;
-
-                                                    }
-                                                }
-                                            } else if (field.startsWith('scores.')) {
-                                                // Handle nested scores data
-
-                                                const taskName = field.split('.')[1];
-                                                const value = row.scores && row.scores[taskName] || 0;
-                                                exportRow[field] = value;
-
-                                            } else {
-                                                exportRow[field] = row[field];
-                                            }
-                                        });
-
-                                        return exportRow;
-                                    });
-
-
-                                    // Create CSV content
-                                    const headers = visibleColumns;
-                                    const csv = [
-                                        headers.join(','),
-                                        ...exportData.map(row =>
-                                            headers.map(field =>
-                                                JSON.stringify(row[field] || '')
-                                            ).join(',')
-                                        )
-                                    ].join('\n');
+                                    const csv = buildGradebookCsv(window.tabulatorTable);
 
                                     // Trigger download
                                     const blob = new Blob([csv], {type: 'text/csv;charset=utf-8;'});

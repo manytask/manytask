@@ -119,9 +119,6 @@ def create_app(*, debug: bool | None = None, test: bool = False) -> CustomFlask:
     # logging
     logging.config.dictConfig(_logging_config(app))
 
-    # api objects
-    app.storage_api = _database_storage_setup()
-
     rms = app.app_config.rms
 
     if rms == "gitlab":
@@ -137,8 +134,10 @@ def create_app(*, debug: bool | None = None, test: bool = False) -> CustomFlask:
                 base_url=app.app_config.gitlab_url,
                 admin_token=app.app_config.gitlab_admin_token,
                 verify_ssl=app.app_config.gitlab_verify_ssl,
+                web_base_url=app.app_config.gitlab_oauth_url,
             )
         )
+        gitlab_api.check_server_version()
         app.auth_api = gitlab_api
         app.rms_api = gitlab_api
 
@@ -173,6 +172,7 @@ def create_app(*, debug: bool | None = None, test: bool = False) -> CustomFlask:
         app.auth_api = MockAuthApi()
         app.rms_api = MockRmsApi(base_url=app.app_config.gitlab_url)
 
+    app.storage_api = _database_storage_setup()
     app.csrf = CSRFProtect(app)
 
     # read VERSION file to get a version

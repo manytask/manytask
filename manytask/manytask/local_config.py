@@ -88,11 +88,8 @@ class DebugLocalConfig(LocalConfig):
 
     show_allscores: bool = True
 
-    @classmethod
-    def from_env(cls) -> LocalConfig:
-        return cls()
-
 
 @dataclass
 class TestConfig(DebugLocalConfig):
+    rms: str = "mock"
     show_allscores: bool = True

@@ -1,15 +1,22 @@
 from __future__ import annotations
 
+import json
 import logging
+import re
 import time
+from base64 import b64encode
 from dataclasses import dataclass
+from hashlib import sha256
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any, Optional, Union
+from urllib.parse import urlsplit
 
 import gitlab
 import gitlab.const
 import gitlab.v4.objects
 import requests
+import yaml
 from authlib.integrations.flask_client import OAuth
 from gitlab.exceptions import GitlabAuthenticationError, GitlabCreateError, GitlabGetError
 
@@ -22,12 +29,46 @@ logger = logging.getLogger(__name__)
 _PROTECTED_BRANCH_ATTEMPTS = 3
 _PROTECTED_BRANCH_RETRY_DELAY = 5.0
 _FORK_IMPORT_TIMEOUT = 60.0
+_MIN_GITLAB_VERSION = (18, 7)
 
 _ACCESS_LEVEL_MAP: dict[str, int] = {
     "no_access": gitlab.const.AccessLevel.NO_ACCESS,
     "developer": gitlab.const.AccessLevel.DEVELOPER,
     "maintainer": gitlab.const.AccessLevel.MAINTAINER,
 }
+
+COURSE_TEMPLATE_ROOT_FILES = (
+    ".checker.yml",
+    ".gitignore",
+    ".gitlab-ci.yml",
+    ".manytask.yml",
+    ".releaser-ci.yml",
+    "README.md",
+    "base.docker",
+    "pyproject.toml",
+    "testenv.docker",
+)
+
+
+def _default_course_template_dir() -> Path:
+    component_dir = Path(__file__).resolve().parents[1]
+    bundled = component_dir / "course-template"
+    return bundled if bundled.is_dir() else component_dir.parent / "course-template"
+
+
+def _course_template_profile_paths(profile_dir: Path) -> list[Path]:
+    paths = []
+    for path in sorted(profile_dir.rglob("*")):
+        relative_parts = path.relative_to(profile_dir).parts
+        if any(part.startswith(".") or part == "__pycache__" for part in relative_parts[:-1]):
+            continue
+        if path.name.startswith(".") and path.name not in {".group.yml", ".task.yml"}:
+            continue
+        if path.suffix in {".pyc", ".pyo"}:
+            continue
+        if path.is_file():
+            paths.append(path)
+    return paths
 
 
 def _validate_and_convert_user_id(user_id: str) -> int:
@@ -43,26 +84,17 @@ def _validate_and_convert_user_id(user_id: str) -> int:
         raise ValueError(f"GitLab user ID must be convertible to integer, got: {user_id}")
 
 
-def _make_public_repo_settings(project_path: str) -> dict[str, Any]:
-    return {
-        "merge_requests_access_level": "disabled",
-        "container_registry_access_level": "private",
-        "public_jobs": False,
-        "ci_config_path": f".gitlab-ci.yml@{project_path}",
-    }
-
-
-def _make_public_repo_params(project_path: str, namespace_id: int) -> dict[str, Any]:
-    project_name = project_path.split("/")[-1]
+def _make_public_repo_params(project_name: str, namespace_id: int) -> dict[str, Any]:
     return {
         "name": project_name,
         "path": project_name,
         "namespace_id": namespace_id,
         "visibility": "public",
+        "merge_requests_access_level": "disabled",
+        "public_jobs": False,
         "shared_runners_enabled": True,
         "auto_devops_enabled": False,
         "initialize_with_readme": True,
-        **_make_public_repo_settings(project_path),
     }
 
 
@@ -84,6 +116,8 @@ class GitLabConfig:
     admin_token: str
     verify_ssl: bool = True
     dry_run: bool = False
+    web_base_url: str | None = None
+    course_template_dir: Path | None = None
 
 
 class GitLabApi(RmsApi, AuthApi):
@@ -97,8 +131,32 @@ class GitLabApi(RmsApi, AuthApi):
         """
         self.dry_run = config.dry_run
         self._base_url = config.base_url
+        self.web_base_url = config.web_base_url or config.base_url
+        self._course_template_dir = config.course_template_dir or _default_course_template_dir()
         self._verify_ssl = config.verify_ssl
         self._gitlab = gitlab.Gitlab(self.base_url, private_token=config.admin_token, ssl_verify=config.verify_ssl)
+
+    def check_server_version(self) -> None:
+        minimum = ".".join(map(str, _MIN_GITLAB_VERSION))
+        try:
+            metadata = self._gitlab.http_get("/version", timeout=10)
+        except (gitlab.GitlabError, requests.RequestException) as exc:
+            raise RuntimeError(
+                f"Could not verify GitLab {minimum} or later at startup. "
+                "Check GITLAB_URL, GITLAB_ADMIN_TOKEN and connectivity to the GitLab API."
+            ) from exc
+
+        version = metadata.get("version") if isinstance(metadata, dict) else None
+        match = re.fullmatch(r"(\d+)\.(\d+)\.\d+(?:[-+][\w.+-]+)?", version) if isinstance(version, str) else None
+        if not match:
+            raise RuntimeError(
+                f"GitLab /version returned an unrecognized version. Manytask requires GitLab {minimum}+."
+            )
+        if tuple(map(int, match.groups())) < _MIN_GITLAB_VERSION:
+            raise RuntimeError(
+                f"Found GitLab {version}. Upgrade GitLab to {minimum} or later before starting Manytask "
+                "so students with the Planner role can read private course repositories."
+            )
 
     def register_new_user(
         self,
@@ -176,6 +234,8 @@ class GitLabApi(RmsApi, AuthApi):
     def create_public_repo(self, course_group: str, course_public_repo: str) -> None:
         logger.info("Creating public repo course_group=%s repo=%s", course_group, course_public_repo)
         group = self._get_group_by_name(course_group)
+        project_name = course_public_repo.split("/")[-1]
+
         try:
             project = self._gitlab.projects.get(course_public_repo)
         except GitlabGetError as exc:
@@ -183,14 +243,208 @@ class GitLabApi(RmsApi, AuthApi):
                 raise
         else:
             logger.info("Project %s already exists", course_public_repo)
-            self._gitlab.projects.update(
-                project.id,
-                _make_public_repo_settings(course_public_repo),
-            )
+            if project.merge_requests_access_level != "disabled" or project.public_jobs:
+                project.merge_requests_access_level = "disabled"
+                project.public_jobs = False
+                project.save()
             return
 
-        self._gitlab.projects.create(_make_public_repo_params(course_public_repo, group.id))
+        self._gitlab.projects.create(_make_public_repo_params(project_name, group.id))
         logger.info("Public repo %s created successfully", course_public_repo)
+
+    def create_private_repo(
+        self,
+        course_group: str,
+        repo_path: str,
+        public_repo: str,
+        students_group: str,
+        course_name: str,
+        template_language: str | None = None,
+    ) -> None:
+        """Create a private project, optionally copying one profile from the maintained template."""
+        group = self._get_group_by_name(course_group)
+        course_group_object = group
+        segments = repo_path.split("/")
+        full_path = f"{course_group}/{repo_path}"
+        for project in self._gitlab.projects.list(get_all=True, search=segments[-1]):
+            if project.path_with_namespace == full_path:
+                raise RmsApiException(f"Private repository {full_path} already exists")
+
+        template_files: list[dict[str, str]] = []
+        if template_language is not None:
+            template_files = self._get_course_template_files(
+                template_language, full_path, public_repo, students_group, course_name
+            )
+
+        for segment in segments[:-1]:
+            subgroup_path = f"{group.full_path}/{segment}"
+            try:
+                group = self._get_group_by_name(subgroup_path)
+            except RuntimeError:
+                group = self._gitlab.groups.create(
+                    {"name": segment, "path": segment, "parent_id": group.id, "visibility": "private"}
+                )
+
+        project = self._gitlab.projects.create(
+            {
+                "name": segments[-1],
+                "path": segments[-1],
+                "namespace_id": group.id,
+                "visibility": "private",
+                "initialize_with_readme": True,
+                "auto_devops_enabled": False,
+            }
+        )
+        try:
+            self._configure_registry_credentials(project, course_group_object)
+            if template_files:
+                for action in template_files:
+                    if action["file_path"] == "README.md":
+                        action["action"] = "update"
+                project.commits.create(
+                    {
+                        "branch": project.default_branch or "main",
+                        "commit_message": f"Initialize {template_language} course from template",
+                        "actions": template_files,
+                    }
+                )
+        except Exception:
+            project.delete()
+            raise
+
+    def _configure_registry_credentials(
+        self, project: gitlab.v4.objects.Project, course_group: gitlab.v4.objects.Group
+    ) -> None:
+        """Create and distribute registry credentials for a newly created course repository."""
+        deploy_token = project.deploytokens.create(
+            {
+                "name": "manytask-registry",
+                "scopes": ["read_registry", "write_registry"],
+            }
+        )
+        username = deploy_token.username
+        token = deploy_token.token
+        if not isinstance(username, str) or not isinstance(token, str):
+            raise RmsApiException("GitLab did not return credentials for the registry deploy token")
+
+        auth = b64encode(f"{username}:{token}".encode("utf-8")).decode("ascii")
+        docker_auth_config = json.dumps({"auths": {self._registry_host(): {"auth": auth}}}, separators=(",", ":"))
+        course_group.variables.create({"key": "DOCKER_AUTH_CONFIG", "value": docker_auth_config})
+        logger.info("Configured registry credentials for private course repository")
+
+    def _registry_host(self) -> str:
+        host = urlsplit(self.web_base_url).hostname
+        if host is None:
+            raise RmsApiException(f"GitLab web URL has no hostname: {self.web_base_url}")
+        return f"{host}:5050"
+
+    def _get_course_template_files(
+        self, language: str, private_repo: str, public_repo: str, students_group: str, course_name: str
+    ) -> list[dict[str, str]]:
+        if language not in {"python", "cpp", "bash", "go", "rust"}:
+            raise ValueError(f"Unsupported course template language: {language}")
+        template_dir = self._course_template_dir
+        profile_dir = template_dir / language
+        if not template_dir.is_dir():
+            raise RmsApiException("Course template files are missing from this Manytask installation")
+        if not profile_dir.is_dir():
+            raise RmsApiException(f"Course template has no {language} profile")
+
+        paths = [template_dir / name for name in COURSE_TEMPLATE_ROOT_FILES]
+        paths.extend(_course_template_profile_paths(profile_dir))
+        missing = [path.name for path in paths if not path.is_file() or path.is_symlink()]
+        if missing:
+            raise RmsApiException(f"Course template files are missing or invalid: {', '.join(missing)}")
+        if not any(path.parent == profile_dir for path in paths):
+            raise RmsApiException(f"Course template has no {language} profile files")
+
+        contents = [(path.relative_to(template_dir).as_posix(), path.read_bytes()) for path in paths]
+        digest = sha256()
+        for path, content in contents:
+            digest.update(path.encode("utf-8") + b"\0" + content + b"\0")
+        revision = digest.hexdigest()[:12]
+
+        actions: list[dict[str, str]] = []
+        for path, content in contents:
+            if path == "README.md":
+                actions.append(
+                    {
+                        "action": "create",
+                        "file_path": path,
+                        "content": (
+                            f"# {course_name}\n\n"
+                            f"Initialized from the Manytask course template (snapshot `{revision}`).\n\n"
+                            f"Selected language: {language}. Review `.manytask.yml`, `.checker.yml`, "
+                            "and CI settings before releasing tasks.\n"
+                        ),
+                    }
+                )
+            elif path in {".manytask.yml", ".checker.yml", ".releaser-ci.yml", ".gitlab-ci.yml", "pyproject.toml"}:
+                configured = self._configure_course_template_file(
+                    path, content.decode("utf-8"), language, private_repo, public_repo, students_group, course_name
+                )
+                actions.append({"action": "create", "file_path": path, "content": configured})
+            else:
+                actions.append(
+                    {
+                        "action": "create",
+                        "file_path": path,
+                        "content": b64encode(content).decode("ascii"),
+                        "encoding": "base64",
+                    }
+                )
+        logger.info("Using bundled course template snapshot %s", revision)
+        return actions
+
+    def _configure_course_template_file(
+        self,
+        path: str,
+        content: str,
+        language: str,
+        private_repo: str,
+        public_repo: str,
+        students_group: str,
+        course_name: str,
+    ) -> str:
+        if path == ".manytask.yml":
+            config = yaml.safe_load(content)
+            config["settings"]["course_name"] = course_name
+            config["settings"]["gitlab_base_url"] = self.web_base_url
+            config["settings"]["public_repo"] = public_repo
+            config["settings"]["students_group"] = students_group
+            config["ui"]["task_url_template"] = (
+                f"{self.web_base_url}/{students_group}/$USER_NAME/$GROUP_NAME/$TASK_NAME"
+            )
+            config["deadlines"]["schedule"] = [
+                group for group in config["deadlines"]["schedule"] if group["group"] == language
+            ]
+            if not config["deadlines"]["schedule"]:
+                raise RmsApiException(f"Course template has no {language} schedule")
+            config["ui"]["links"]["Source repo"] = f"{self.web_base_url}/{private_repo}"
+            return yaml.safe_dump(config, sort_keys=False)
+        if path == ".checker.yml":
+            config = yaml.safe_load(content)
+            config["export"]["destination"] = f"{self.web_base_url}/{public_repo}"
+            return yaml.safe_dump(config, sort_keys=False)
+        if path == ".releaser-ci.yml":
+            base_url = urlsplit(self.web_base_url)
+            return content.replace('COURSE_NAME: "sandbox"', f'COURSE_NAME: "{course_name}"').replace(
+                "https://oauth2:${GITLAB_API_TOKEN}@gitlab.manytask.org/sandbox/public.git",
+                f"{base_url.scheme}://oauth2:${{GITLAB_API_TOKEN}}@{base_url.netloc}/{public_repo}.git",
+            )
+        if path == "pyproject.toml":
+            return content.replace('name = "manytask-sandbox"', f'name = "manytask-{course_name}"').replace(
+                'description = "Sandbox course template for manytask"',
+                f'description = "Course {course_name} for Manytask"',
+            )
+        return (
+            content.replace(
+                "gitlab.manytask.org:5050/sandbox/private/testenv-image",
+                f"{self._registry_host()}/{private_repo}/testenv-image",
+            )
+            .replace("sandbox/public", public_repo)
+            .replace("sandbox/private", private_repo)
+        )
 
     def create_students_group(
         self, course_students_group: str, parent_group_id: int | None = None
@@ -549,6 +803,8 @@ class GitLabApi(RmsApi, AuthApi):
         project: Union[str, gitlab.v4.objects.Project],
         ci_config_path: str,
         protected_branches: list[ProtectedBranchSettings],
+        *,
+        enable_merge_requests: bool = False,
     ) -> bool:
         if isinstance(project, str):
             project = self._gitlab.projects.get(project)
@@ -557,8 +813,13 @@ class GitLabApi(RmsApi, AuthApi):
 
         if project.ci_config_path != ci_config_path:
             project.ci_config_path = ci_config_path
-            project.save()
             changed = True
+        # GitLab copies merge request visibility from the public repository when it creates a fork.
+        if enable_merge_requests and project.merge_requests_access_level == "disabled":
+            project.merge_requests_access_level = "private"
+            changed = True
+        if changed:
+            project.save()
 
         existing_by_name = {branch.name: branch for branch in project.protectedbranches.list(get_all=True)}
         desired_by_name = {branch.name: branch for branch in protected_branches}
@@ -622,8 +883,8 @@ class GitLabApi(RmsApi, AuthApi):
             if project.path_with_namespace == gitlab_project_path:
                 logger.info("Project already exists for user=%s group=%s", rms_user.username, course_students_group)
                 project = self._gitlab.projects.get(project.id)
-                self._grant_student_access(rms_user, project)
-                self.ensure_project_settings(project, ci_config_path, protected_branches)
+                self._grant_student_access(rms_user, project, self._get_project_by_name(course_public_repo))
+                self.ensure_project_settings(project, ci_config_path, protected_branches, enable_merge_requests=True)
                 return
 
         course_public_project = self._get_project_by_name(course_public_repo)
@@ -648,39 +909,41 @@ class GitLabApi(RmsApi, AuthApi):
         project = self._wait_fork_imported(self._gitlab.projects.get(fork.id))
 
         logger.info("Forked project created for user=%s repo=%s", rms_user.username, project.path_with_namespace)
-        self._grant_student_access(rms_user, project)
-        self.ensure_project_settings(project, ci_config_path, protected_branches)
+        self._grant_student_access(rms_user, project, course_public_project)
+        self.ensure_project_settings(project, ci_config_path, protected_branches, enable_merge_requests=True)
 
     def _grant_student_access(
         self,
         rms_user: RmsUser,
         project: gitlab.v4.objects.Project,
+        course_public_project: gitlab.v4.objects.Project,
     ) -> None:
         user_id = _validate_and_convert_user_id(rms_user.id)
-        access_level = gitlab.const.AccessLevel.DEVELOPER
-        try:
-            existing_member = project.members_all.get(user_id)
-        except GitlabGetError as ex:
-            if ex.response_code != HTTPStatus.NOT_FOUND:
-                raise
-        else:
-            # Effective membership includes access inherited from parent groups.
-            if existing_member.access_level >= access_level:
-                return
+        for target, access_level in (
+            (project, gitlab.const.AccessLevel.DEVELOPER),
+            (course_public_project, gitlab.const.AccessLevel.PLANNER),
+        ):
+            try:
+                existing_member = target.members_all.get(user_id)
+            except GitlabGetError as ex:
+                if ex.response_code != HTTPStatus.NOT_FOUND:
+                    raise
+            else:
+                # Effective membership includes access inherited from parent groups.
+                if existing_member.access_level >= access_level:
+                    continue
 
-        try:
-            project.members.create({"user_id": user_id, "access_level": access_level})
-            logger.info(
-                "Access %s granted on %s for user=%s", access_level, project.path_with_namespace, rms_user.username
-            )
-        except gitlab.GitlabCreateError as ex:
-            if ex.response_code != HTTPStatus.CONFLICT:
-                raise
-            logger.warning(
-                "Access already granted or conflict on %s for user=%s",
-                project.path_with_namespace,
-                rms_user.username,
-            )
+            try:
+                target.members.create({"user_id": user_id, "access_level": access_level})
+                logger.info(
+                    "Access %s granted on %s for user=%s", access_level, target.path_with_namespace, rms_user.username
+                )
+            except gitlab.GitlabCreateError as ex:
+                if ex.response_code != HTTPStatus.CONFLICT:
+                    raise
+                # GitLab rejects POST when a direct member already exists, even at a lower level.
+                if target.members_all.get(user_id).access_level < access_level:
+                    target.members.update(user_id, {"access_level": access_level})
 
     def _construct_rms_user(
         self,

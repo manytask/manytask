@@ -997,13 +997,20 @@ def test_database_solved_round_trip(db_api_with_initialized_first_course, sessio
         assert db_api.get_effective_grade(FIRST_COURSE_NAME, TEST_USERNAME) == saved_row["grade"]
 
 
-def test_completion_flag_backfill(db_api_with_initialized_first_course, session) -> None:
+def test_completion_flag_backfill(db_api_with_initialized_first_course: DataBaseApi, session: Session) -> None:
     db_api = db_api_with_initialized_first_course
     create_user(db_api)
     db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
-    old_scores = {"task_0_0": (50, False), "task_0_1": (49, False), "task_0_2": (0, True)}
-    for task_name, (score, is_solved) in old_scores.items():
-        session.query(Task).filter_by(name=task_name).one().min_score = 50
+    # Each entry records the threshold, score and completion flag before the upgrade.
+    old_scores = {
+        "task_0_0": (50, 50, False),
+        "task_0_1": (50, 49, False),
+        "task_0_2": (0, 0, True),
+        "task_1_0": (0, 1, False),
+        "task_5_0": (0, 0, False),
+    }
+    for task_name, (min_score, score, is_solved) in old_scores.items():
+        session.query(Task).filter_by(name=task_name).one().min_score = min_score
         session.commit()
         db_api.store_score(
             FIRST_COURSE_NAME, TEST_USERNAME, task_name, lambda _flags, _old_score: score, is_solved=is_solved
@@ -1018,6 +1025,8 @@ def test_completion_flag_backfill(db_api_with_initialized_first_course, session)
         "task_0_0": TaskScore(50, True),
         "task_0_1": TaskScore(49, False),
         "task_0_2": TaskScore(0, True),
+        "task_1_0": TaskScore(1, True),
+        "task_5_0": TaskScore(0, False),
     }
 
 
