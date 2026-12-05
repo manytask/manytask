@@ -58,6 +58,7 @@ from .utils.generic import (
     sanitize_and_validate_comment,
     sanitize_log_data,
 )
+from .verdict import SubmissionVerdict
 
 
 logger = logging.getLogger(__name__)
@@ -524,8 +525,9 @@ def report_score(course_name: str) -> ResponseReturnValue:
         request.form, app.rms_api, app.storage_api, course.course_name
     )
 
-    verdict = request.form.get("verdict", "OK")
-    if verdict not in {"OK", "FAIL"}:
+    try:
+        verdict = SubmissionVerdict(request.form.get("verdict", SubmissionVerdict.OK.value))
+    except ValueError:
         abort(HTTPStatus.BAD_REQUEST, "Verdict must be OK or FAIL")
 
     check_deadline = True
@@ -561,11 +563,11 @@ def report_score(course_name: str) -> ResponseReturnValue:
         "user_id": rms_user.id,
         "username": manytask_username,
         "task": task.name,
-        "verdict": verdict,
+        "verdict": verdict.value,
         "commit_time": submit_time.isoformat(sep=" "),
         "submit_time": submit_time.isoformat(sep=" "),
     }
-    if verdict == "FAIL":
+    if verdict is SubmissionVerdict.FAIL:
         # Failed submissions are logged only until submission history is implemented.
         student = app.storage_api.get_all_scores_with_names(course.course_name, username=manytask_username).get(
             manytask_username
