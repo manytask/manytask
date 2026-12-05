@@ -1,0 +1,50 @@
+<section class="mt-4" id="course-ci-settings" aria-labelledby="course-ci-settings-title">
+    <h4 id="course-ci-settings-title">Course CI settings</h4>
+    <dl class="row">
+        <dt class="col-sm-4">Private repository</dt>
+        <dd class="col-sm-8">
+            {% if course.private_repo %}
+                <code>{{ course.private_repo.url }}</code>
+            {% elif course.links.get("Private repository") %}
+                <code>{{ course.links["Private repository"] }}</code>
+            {% else %}
+                <span>Teacher supplies the private repository URL.</span>
+            {% endif %}
+        </dd>
+        <dt class="col-sm-4">Public assignments repository</dt>
+        <dd class="col-sm-8"><code>{{ ci_repo_host.rstrip('/') }}/{{ course.gitlab_course_public_repo }}</code></dd>
+        <dt class="col-sm-4">{% if rms == 'sourcecraft' %}Student repository prefix{% else %}Student repositories group{% endif %}</dt>
+        <dd class="col-sm-8"><code>{{ course.gitlab_course_students_group }}</code></dd>
+        <dt class="col-sm-4">Course branch</dt>
+        <dd class="col-sm-8"><code>{{ course.gitlab_default_branch }}</code></dd>
+        <dt class="col-sm-4">Configuration API</dt>
+        <dd class="col-sm-8"><code>{{ url_for('api.update_config', course_name=course.course_name, _external=true) }}</code></dd>
+        <dt class="col-sm-4">Score reporting API</dt>
+        <dd class="col-sm-8"><code>{{ url_for('api.report_score', course_name=course.course_name, _external=true) }}</code></dd>
+        <dt class="col-sm-4">Course token</dt>
+        <dd class="col-sm-8">
+            {% if rms == 'sourcecraft' %}
+                Add <code>MANYTASK_TOKEN</code> in the private repository’s CI secrets.
+            {% else %}
+                Add <code>MANYTASK_TOKEN</code> as a masked and hidden variable under Settings → CI/CD → Variables.
+            {% endif %}
+        </dd>
+        <dt class="col-sm-4">Runner</dt>
+        <dd class="col-sm-8">
+            {% if rms == 'sourcecraft' %}
+                Teacher supplies a runner with Docker and access to the course registry.
+            {% else %}
+                Teacher supplies a runner that can run rootless BuildKit for the private pipeline and pull the test image for student jobs.
+            {% endif %}
+        </dd>
+        <dt class="col-sm-4">Container registry</dt>
+        <dd class="col-sm-8">
+            {% if rms == 'sourcecraft' %}
+                Teacher supplies <code>COURSE_BASE_IMAGE</code> and <code>COURSE_GRADE_IMAGE</code> in the private CI configuration.
+            {% else %}
+                The private pipeline uses <code>$CI_REGISTRY_IMAGE</code> by default.
+                Teacher supplies registry credentials in CI/CD variables when using a separate registry.
+            {% endif %}
+        </dd>
+    </dl>
+</section>

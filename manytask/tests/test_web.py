@@ -1671,3 +1671,18 @@ def test_sourcecraft_pending_invitation_still_shows_course_instructions(app, moc
     assert response.status_code == HTTPStatus.OK
     assert b"SourceCraft" in response.data
     assert b"invitation" in response.data
+
+
+def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gitlab_oauth) -> None:
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.token = "sample-secret-course-token"
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    content = settings.get_text()
+    assert course.gitlab_course_public_repo in content
+    assert course.gitlab_course_students_group in content
+    assert f"/api/{TEST_COURSE_NAME}/update_config" in content
+    assert f"/api/{TEST_COURSE_NAME}/report" in content
+    assert "MANYTASK_TOKEN" in content
+    assert course.token not in content
