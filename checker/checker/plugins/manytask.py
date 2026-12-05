@@ -33,7 +33,10 @@ class ManytaskPlugin(PluginABC):
         username: str | None = None
         user_id: str | None = None
         task_name: str
-        score: int | float | None  # TODO: validate score is in [0, 1] (bonus score is higher than 1)
+        verdict: str = "OK"
+        score: (
+            int | float | None
+        )  # TODO: validate score is in [0, 1] (bonus score is higher than 1)
         report_url: AnyUrl
         report_token: str
         check_deadline: bool
@@ -57,7 +60,9 @@ class ManytaskPlugin(PluginABC):
         output: list[str] = []
 
         if not args.send_time.tzinfo:
-            output.append("Warning: No timezone provided for send_time, possible time miscalculations")
+            output.append(
+                "Warning: No timezone provided for send_time, possible time miscalculations"
+            )
         try:
             send_time_formatted = args.send_time.strftime(self.DEFAULT_TIME_FORMAT)
         except ValueError as e:
@@ -69,12 +74,15 @@ class ManytaskPlugin(PluginABC):
             else ("user_id", args.user_id)
         )
 
-        # Do not expose token in logs.
+        # Older servers ignore verdict: a missing score awards full points and a
+        # numeric score updates the grade. They reject this marker before writing.
+        score = args.score if args.verdict == "OK" else "unavailable"
         data = {
             "token": args.report_token,
             "task": args.task_name,
+            "verdict": args.verdict,
             identifier_field: identifier,
-            "score": args.score,
+            "score": score,
             "check_deadline": args.check_deadline,
             "allow_reduction": args.allow_reduction,
             "submit_time": send_time_formatted,
@@ -93,7 +101,7 @@ class ManytaskPlugin(PluginABC):
             result = response.json()
             output.append(
                 f"Report for task '{args.task_name}' for user '{identifier}', "
-                f"requested score: {args.score}, result score: {result['score']}"
+                f"verdict: {args.verdict}, requested score: {score}, result score: {result['score']}"
             )
             return PluginOutput(output="\n".join(output))
         except (json.JSONDecodeError, KeyError):

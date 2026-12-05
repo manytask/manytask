@@ -4,8 +4,10 @@ from http import HTTPStatus
 from unittest.mock import MagicMock
 
 import pytest
+from flask.testing import FlaskClient
 from sqlalchemy import event, select
 from sqlalchemy.exc import NoResultFound, OperationalError
+from werkzeug.wrappers import Response
 
 from manytask.abstract import AuthenticatedUser, RmsUser
 from manytask.api import bp as api_bp
@@ -221,23 +223,28 @@ def test_table_api_can_update_existing_enrollment(enrollment_client, enrollment_
         assert storage.get_scores(course.course_name, STUDENT) == {"task": 80}
 
 
-def _send_score_report(client, course: CourseConfig, username: str = STUDENT):
+def _send_score_report(
+    client: FlaskClient, course: CourseConfig, username: str = STUDENT, *, verdict: str = "OK"
+) -> Response:
     rms_id = "1001" if username == STUDENT else "9999"
     rms_user = RmsUser(id=rms_id, username=username, name="Test User")
     client.application.rms_api.get_rms_user_by_id.return_value = rms_user
     return client.post(
         f"/api/{course.course_name}/report",
         headers={"Authorization": f"Bearer {course.token}"},
-        data={"user_id": rms_id, "task": "task", "score": "80", "check_deadline": "False"},
+        data={"user_id": rms_id, "task": "task", "score": "80", "check_deadline": "False", "verdict": verdict},
     )
 
 
 @pytest.mark.parametrize("state", ["not_enrolled", "unknown", "other_course"])
-def test_checker_report_rejects_missing_enrollment(enrollment_client, enrollment_database, state):
+@pytest.mark.parametrize("verdict", ["OK", "FAIL"])
+def test_checker_report_rejects_missing_enrollment(
+    enrollment_client: FlaskClient, enrollment_database: tuple[DataBaseApi, CourseConfig], state: str, verdict: str
+) -> None:
     storage, course = enrollment_database
     username = _prepare_missing_enrollment(storage, course, state)
     users_before = {user.username for user in storage.get_all_users()}
-    response = _send_score_report(enrollment_client, course, username)
+    response = _send_score_report(enrollment_client, course, username, verdict=verdict)
     assert response.status_code == HTTPStatus.NOT_FOUND, response.data
     if state != "unknown":
         assert response.json["message"] == "Student is not enrolled in this course"
