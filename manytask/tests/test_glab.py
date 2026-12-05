@@ -272,6 +272,22 @@ def test_create_public_already_exist_repo(
     assert mock_gitlab_public_project.save.call_count == int(mr_access != "disabled" or public_jobs)
 
 
+def test_create_public_repo_rejects_redirect_without_mutating_the_project(
+    gitlab: tuple[GitLabApi, MagicMock],
+    mock_gitlab_group: MagicMock,
+) -> None:
+    gitlab_api, mock_gitlab_instance = gitlab
+    renamed = create_mock_gitlab_project(TEST_PROJECT_ID, f"{TEST_GROUP_NAME}/renamed-public")
+    mock_gitlab_instance.groups.get.return_value = mock_gitlab_group
+    mock_gitlab_instance.projects.get.return_value = renamed
+
+    with pytest.raises(RmsApiException, match="redirected the reserved public path"):
+        gitlab_api.create_public_repo(TEST_GROUP_NAME, TEST_GROUP_PUBLIC_NAME)
+
+    renamed.save.assert_not_called()
+    mock_gitlab_instance.projects.create.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "error",
     [
