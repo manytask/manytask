@@ -180,7 +180,7 @@ class Namespace(Base):
     name: Mapped[str]
     slug: Mapped[str] = mapped_column(unique=True)
     description: Mapped[Optional[str]]
-    gitlab_group_id: Mapped[int] = mapped_column(unique=True)
+    gitlab_group_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     created_by_id: Mapped[int] = mapped_column(ForeignKey(User.id))
 
     # relationships

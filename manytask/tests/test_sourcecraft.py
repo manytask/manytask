@@ -416,3 +416,30 @@ def test_other_creation_errors_are_not_treated_as_existing_repositories(
         with pytest.raises(RmsApiException, match=error_code):
             sourcecraft_api.create_public_repo("unused", "failed-public")
     request.assert_called_once()
+
+
+def test_find_course_repositories_in_verified_organization(sourcecraft_api: SourceCraftApi) -> None:
+    organization_id = "102856148310345268"
+    responses = [
+        _make_response(HTTPStatus.OK, {"id": organization_id, "slug": TEST_ORG}),
+        _make_response(
+            HTTPStatus.OK,
+            {"repositories": [{"slug": "python-st-anna"}, {"slug": "python-staff-bot"}], "next_page_token": "next"},
+        ),
+        _make_response(HTTPStatus.OK, {"repositories": [{"slug": "python-st-bob"}, {"slug": "python-st"}]}),
+    ]
+    with patch.object(sourcecraft_api, "_request", side_effect=responses) as request:
+        assert sourcecraft_api.list_group_projects("python-st") == [
+            f"{TEST_ORG}/python-st-anna",
+            f"{TEST_ORG}/python-st-bob",
+        ]
+    request.assert_called_with("GET", f"orgs/id:{organization_id}/repos", params={"page_token": "next"})
+
+
+def test_course_group_rejects_another_organization(sourcecraft_api: SourceCraftApi) -> None:
+    organization_id = "102856148310345268"
+    response = _make_response(HTTPStatus.OK, {"id": organization_id, "slug": TEST_ORG})
+    with patch.object(sourcecraft_api, "_request", return_value=response):
+        assert sourcecraft_api.create_namespace_group("School", "school") == int(organization_id)
+        with pytest.raises(RmsApiException, match="different SourceCraft organization"):
+            sourcecraft_api.create_course_group(199998888333337777, "Python", "python")

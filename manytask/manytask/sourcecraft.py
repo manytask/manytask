@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
@@ -341,9 +342,32 @@ class SourceCraftApi(RmsApi):
                 return True
         return False
 
+    def _list(self, path: str, collection: str) -> Iterator[dict[str, Any]]:
+        params: dict[str, str] = {}
+        seen_tokens: set[str] = set()
+        while True:
+            response = self._request("GET", path, params=params)
+            if response.status_code != HTTPStatus.OK:
+                raise RmsApiException(f"Failed to list SourceCraft {collection} (HTTP {response.status_code})")
+            page = response.json()
+            yield from page.get(collection, [])
+            token = page.get("next_page_token")
+            if not token:
+                return
+            if token in seen_tokens:
+                raise RmsApiException(f"SourceCraft repeated a page token while listing {collection}")
+            seen_tokens.add(token)
+            params = {"page_token": token}
+
     def list_group_projects(self, group_path: str) -> list[str]:
-        logger.debug("SourceCraft does not support listing group projects yet")
-        return []
+        if not group_path or normalize_string(group_path) != group_path:
+            raise RmsApiException("SourceCraft course repository prefix must be a non-empty normalized slug")
+        organization_id = self._organization_id()
+        return [
+            f"{self._org_slug}/{repository['slug']}"
+            for repository in self._list(f"orgs/id:{organization_id}/repos", "repositories")
+            if repository["slug"].startswith(f"{group_path}-")
+        ]
 
     def ensure_project_settings(
         self,
@@ -473,17 +497,25 @@ class SourceCraftApi(RmsApi):
             name=data["display_name"],
         )
 
-    def create_namespace_group(
-        self,
-        name: str,
-        path: str,
-        description: str | None = None,
-    ) -> int:
-        """Do nothing. "Namespace" in SourceCraft is a Yandex.Cloud organization, we cannot create it via API.
-        :return: -1
-        TODO: check that org exists and return its UUID
-        """
-        return -1
+    def _organization_id(self) -> int:
+        response = self._request("GET", f"orgs/{self._org_slug}")
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException(f"Cannot verify configured SourceCraft organization (HTTP {response.status_code})")
+        organization = response.json()
+        identifier = organization.get("id")
+        if (
+            organization.get("slug") != self._org_slug
+            or not isinstance(identifier, str)
+            or not identifier.isascii()
+            or not identifier.isdecimal()
+            or not 0 < int(identifier) < 2**63
+        ):
+            raise RmsApiException("SourceCraft organization returned an unrecognized identifier")
+        return int(identifier)
+
+    def create_namespace_group(self, name: str, path: str, description: str | None = None) -> int:
+        """Attach the namespace to the configured existing organization."""
+        return self._organization_id()
 
     def add_user_to_namespace_group(
         self,
@@ -500,23 +532,18 @@ class SourceCraftApi(RmsApi):
     ) -> None:
         raise NotImplementedError("remove_user_from_namespace_group method not implemented yet")
 
-    def create_course_group(
-        self,
-        parent_group_id: int | None,
-        course_name: str,
-        course_slug: str,
-    ) -> int:
-        # TODO: implement when SourceCraft supports groups of repos
-        return -1
+    def create_course_group(self, parent_group_id: int | None, course_name: str, course_slug: str) -> int:
+        """Verify the organization's identity for this course's repository slug prefix."""
+        organization_id = self._organization_id()
+        if parent_group_id not in {None, -1, organization_id}:
+            raise RmsApiException("The course namespace refers to a different SourceCraft organization")
+        return organization_id
 
     def delete_group(self, group_id: int) -> None:
-        raise NotImplementedError("delete_group method not implemented yet")
+        raise RmsApiException("SourceCraft courses share the configured organization, which Manytask cannot delete")
 
     def delete_project(self, project_id: int) -> None:
-        raise NotImplementedError("delete_project method not implemented yet")
+        raise RmsApiException("SourceCraft repository deletion requires a verified Manytask course binding")
 
     def get_group_path_by_id(self, group_id: int) -> str | None:
-        if group_id == -1:
-            return ""
-        else:
-            raise NotImplementedError("get_group_path_by_id method not implemented yet")
+        return self._org_slug if group_id in {-1, self._organization_id()} else None
