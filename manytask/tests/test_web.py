@@ -1686,3 +1686,14 @@ def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gi
     assert f"/api/{TEST_COURSE_NAME}/report" in content
     assert "MANYTASK_TOKEN" in content
     assert course.token not in content
+
+
+def test_course_ci_settings_include_sourcecraft_organization(app, mock_gitlab_oauth) -> None:
+    app.app_config.rms = "sourcecraft"
+    app.app_config.sourcecraft_url = "https://sourcecraft.example"
+    app.app_config.sourcecraft_org_slug = "teaching-org"
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    assert f"https://sourcecraft.example/teaching-org/{course.gitlab_course_public_repo}" in settings.get_text()
