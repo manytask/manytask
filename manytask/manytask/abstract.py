@@ -7,6 +7,7 @@ from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
+from .verdict import SubmissionVerdict
 
 
 @dataclass
@@ -70,7 +71,7 @@ class SubmissionReport:
     """One reported attempt; score is in points before deadline penalties, or unavailable."""
 
     submit_time: datetime
-    verdict: str = "OK"
+    verdict: SubmissionVerdict = SubmissionVerdict.OK
     score: int | None = None
 
 

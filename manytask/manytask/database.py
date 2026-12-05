@@ -47,6 +47,7 @@ from .models import (
     UserOnCourse,
 )
 from .utils.generic import calculate_percent
+from .verdict import SubmissionVerdict
 
 ModelType = TypeVar("ModelType", bound=models.Base)
 
@@ -649,7 +650,7 @@ class DataBaseApi(StorageApi):
                 course = self._get(session, models.Course, name=course_name)
                 user_on_course = self._get_user_on_course(session, username, course, for_update=True)
                 task = self._get_task_by_name_and_course_id(session, task_name, course.id)
-                if submission.verdict == "OK":
+                if submission.verdict is SubmissionVerdict.OK:
                     if update_fn is None:
                         raise ValueError("OK submissions require a score update function")
                     grade = self._get_or_create_sfu_grade(session, user_on_course.id, task.id)
@@ -665,9 +666,9 @@ class DataBaseApi(StorageApi):
                     models.Submission(
                         user_on_course_id=user_on_course.id,
                         task_id=task.id,
-                        verdict=submission.verdict,
+                        verdict=submission.verdict.value,
                         score=submission.score,
-                        applied_score=final_score if submission.verdict == "OK" else None,
+                        applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
                         submit_time=submission.submit_time,
                     )
                 )

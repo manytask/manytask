@@ -59,6 +59,7 @@ from manytask.models import (
     UserOnNamespaceRole,
 )
 from manytask.utils.flask import get_courses
+from manytask.verdict import SubmissionVerdict
 from manytask.web import course_bp, instance_admin_bp
 from tests.constants import (
     BONUS_GROUP,
@@ -1057,7 +1058,7 @@ def test_submission_task_is_scoped_to_enrollment_course(
 ) -> None:
     db_api = db_api_with_two_initialized_courses
     create_user(db_api)
-    report = SubmissionReport(submit_time=datetime.now(timezone.utc), verdict="FAIL")
+    report = SubmissionReport(submit_time=datetime.now(timezone.utc), verdict=SubmissionVerdict.FAIL)
     courses = {FIRST_COURSE_NAME, SECOND_COURSE_NAME}
     for course_name in courses:
         db_api.sync_user_on_course(course_name, TEST_USERNAME, False)
