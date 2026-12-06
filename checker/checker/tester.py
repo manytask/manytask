@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from checker.verdict import SubmissionVerdict
+
 from .configs.checker import CheckerConfig, CheckerSubConfig
 from .configs.manytask import ManytaskDeadlinesType
 from .course import Course, FileSystemTask
@@ -20,6 +22,7 @@ from .pipeline import (
     TaskPipelineVariables,
 )
 from .plugins import load_plugins
+from .plugins.manytask import ManytaskPlugin
 from .utils import print_header_info, print_info, print_separator
 
 
@@ -61,7 +64,9 @@ class Tester:
 
         self.plugins = load_plugins(self.testing_config.search_plugins, verbose=verbose)
 
-        self.global_pipeline = PipelineRunner(self.testing_config.global_pipeline, self.plugins, verbose=verbose)
+        self.global_pipeline = PipelineRunner(
+            self.testing_config.global_pipeline, self.plugins, verbose=verbose
+        )
 
         self.repository_dir = self.course.repository_root
         self.reference_dir = self.course.reference_root
@@ -70,11 +75,18 @@ class Tester:
         self.dry_run = dry_run
 
         group_with_percents = [
-            (group, group.get_percents_before_deadline()) for group in course.manytask_config.deadlines.get_groups()
+            (group, group.get_percents_before_deadline())
+            for group in course.manytask_config.deadlines.get_groups()
         ]
-        self.task_to_percents = {task.name: percs for group, percs in group_with_percents for task in group.tasks}
+        self.task_to_percents = {
+            task.name: percs
+            for group, percs in group_with_percents
+            for task in group.tasks
+        }
         self.deadlines_type = course.manytask_config.deadlines.deadlines
-        self.interpolation_window = (course.manytask_config.deadlines.window or 0) * 3600 * 24  # in seconds
+        self.interpolation_window = (
+            (course.manytask_config.deadlines.window or 0) * 3600 * 24
+        )  # in seconds
 
     def _calc_interpolated_percent(
         self,
@@ -83,10 +95,14 @@ class Tester:
         prev_percent: float,
         prev_timestamp: datetime,
     ) -> float:
-        frac: float = (timestamp - prev_timestamp).total_seconds() / self.interpolation_window
+        frac: float = (
+            timestamp - prev_timestamp
+        ).total_seconds() / self.interpolation_window
         return percent if frac >= 1 else prev_percent - frac * (prev_percent - percent)
 
-    def _get_task_score_percent(self, task: str, timestamp: datetime | None = None) -> float:
+    def _get_task_score_percent(
+        self, task: str, timestamp: datetime | None = None
+    ) -> float:
         timestamp = timestamp or datetime.now(tz=ZoneInfo("Europe/Moscow"))
         steps: dict[float, datetime] = self.task_to_percents[task]
         prev_percent: float = 1
@@ -95,7 +111,9 @@ class Tester:
             if timestamp <= ts:
                 if self.deadlines_type == ManytaskDeadlinesType.HARD:
                     return percent
-                return self._calc_interpolated_percent(percent, timestamp, prev_percent, prev_timestamp)
+                return self._calc_interpolated_percent(
+                    percent, timestamp, prev_percent, prev_timestamp
+                )
             prev_percent, prev_timestamp = percent, ts
         return 0.0
 
@@ -167,7 +185,9 @@ class Tester:
             pipeline_conf = self.testing_config.tasks_pipeline
         return PipelineRunner(pipeline_conf, self.plugins, verbose=self.verbose)
 
-    def _get_task_report_pipeline_runner(self, task: FileSystemTask) -> PipelineRunner:
+    def _get_task_report_pipeline_runner(
+        self, task: FileSystemTask, verdict: SubmissionVerdict = SubmissionVerdict.OK
+    ) -> PipelineRunner:
         pipeline_conf = task.config.report_pipeline
         if pipeline_conf is None:
             group_config = self._get_group_config(task)
@@ -175,7 +195,19 @@ class Tester:
                 pipeline_conf = group_config.report_pipeline
         if pipeline_conf is None:
             pipeline_conf = self.testing_config.report_pipeline
-        return PipelineRunner(pipeline_conf, self.plugins, verbose=self.verbose)
+        # Existing course configs need no changes to report failed submissions.
+        # A failed pipeline may never produce the output used by its score template.
+        report_pipeline = []
+        for stage in pipeline_conf:
+            if stage.run == ManytaskPlugin.name:
+                args = {**stage.args, "verdict": verdict.value}
+                if verdict is not SubmissionVerdict.OK:
+                    args["score"] = None
+                stage = stage.model_copy(update={"args": args})
+            elif verdict is not SubmissionVerdict.OK:
+                continue
+            report_pipeline.append(stage)
+        return PipelineRunner(report_pipeline, self.plugins, verbose=self.verbose)
 
     def validate(self) -> None:
         # get all tasks
@@ -198,11 +230,17 @@ class Tester:
             # create task context
             task_score = self._get_task_score_percent(task.name)
             task_variables = self._get_task_pipeline_parameters(task, task_score)
-            context = self._build_task_context(global_variables, outputs, task, task_variables)
+            context = self._build_task_context(
+                global_variables, outputs, task, task_variables
+            )
 
             # check task parameter are
-            self._get_task_pipeline_runner(task).validate(context, validate_placeholders=True)
-            self._get_task_report_pipeline_runner(task).validate(context, validate_placeholders=True)
+            self._get_task_pipeline_runner(task).validate(
+                context, validate_placeholders=True
+            )
+            self._get_task_report_pipeline_runner(task).validate(
+                context, validate_placeholders=True
+            )
 
             print_info("  ok")
 
@@ -213,6 +251,8 @@ class Tester:
         outputs: dict[str, PipelineStageResult],
         report: bool,
         timestamp: datetime | None,
+        *,
+        skip_testing: bool = False,
     ) -> tuple[PipelineResult, PipelineResult | None]:
         # run task pipeline
         print_header_info(f"Run <{task.name}> task pipeline:", color="pink")
@@ -224,29 +264,34 @@ class Tester:
             global_variables, outputs, task, task_variables
         )
 
-        task_pipeline_result: PipelineResult = self._get_task_pipeline_runner(task).run(
-            context, dry_run=self.dry_run
+        task_pipeline_result = (
+            PipelineResult(failed=True, stage_results=[])
+            if skip_testing
+            else self._get_task_pipeline_runner(task).run(context, dry_run=self.dry_run)
         )
         print_separator("-")
 
         print_info(str(task_pipeline_result), color="pink")
         print_separator("-")
 
+        task_variables.verdict = (
+            SubmissionVerdict.OK if task_pipeline_result else SubmissionVerdict.FAIL
+        )
+        report_pipeline = self._get_task_report_pipeline_runner(
+            task, task_variables.verdict
+        )
+        print_info(f"Reporting <{task.name}> task tests:", color="pink")
         task_report_result: PipelineResult | None = None
-        # Report score if task pipeline succeeded
-        if task_pipeline_result:
-            report_pipeline = self._get_task_report_pipeline_runner(task)
-            print_info(f"Reporting <{task.name}> task tests:", color="pink")
-            if report:
-                task_report_result = report_pipeline.run(context, dry_run=self.dry_run)
-                if task_report_result:
-                    print_info("->Reporting succeeded")
-                else:
-                    print_info("->Reporting failed")
+        if report:
+            task_report_result = report_pipeline.run(context, dry_run=self.dry_run)
+            if task_report_result:
+                print_info("->Reporting succeeded")
             else:
-                _: PipelineResult = report_pipeline.run(context, dry_run=True)
-                print_info("->Reporting disabled (dry-run)")
-            print_separator("-")
+                print_info("->Reporting failed")
+        else:
+            report_pipeline.run(context, dry_run=True)
+            print_info("->Reporting disabled (dry-run)")
+        print_separator("-")
 
         return task_pipeline_result, task_report_result
 
@@ -288,6 +333,7 @@ class Tester:
 
         # run global pipeline
         global_variables = self._get_global_pipeline_parameters(origin, tasks)
+        global_failed = False
         if len(self.global_pipeline) > 0 or self.verbose:
             print_header_info("Run global pipeline:", color="pink")
             context = self._build_global_context(global_variables, outputs)
@@ -297,22 +343,28 @@ class Tester:
             print_separator("-")
             print_info(str(global_pipeline_result), color="pink")
 
-            if not global_pipeline_result:
-                raise TestingError("Global pipeline failed")
+            global_failed = not global_pipeline_result
 
         failed_tasks = []
         failed_reports = []
         for task in tasks:
             task_result, report_result = self._run_task(
-                task, global_variables, outputs, report, timestamp
+                task,
+                global_variables,
+                outputs,
+                report,
+                timestamp,
+                skip_testing=global_failed,
             )
             if not task_result:
                 failed_tasks.append(task.name)
-            elif report_result is not None and not report_result:
+            if report_result is not None and not report_result:
                 failed_reports.append(task.name)
 
         errors = []
-        if failed_tasks:
+        if global_failed:
+            errors.append("Global pipeline failed")
+        elif failed_tasks:
             errors.append(f"Task pipelines failed: {failed_tasks}")
         if failed_reports:
             errors.append(f"Reporting score failed for: {failed_reports}")

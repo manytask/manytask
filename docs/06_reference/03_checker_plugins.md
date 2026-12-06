@@ -175,9 +175,14 @@ Combine multiple score percentages into a single value using a weighted strategy
 
 ## `report_score_manytask`
 
-Send the final score to the Manytask platform via its [REST API](04_rest_api.md). Used in `report_pipeline`
-after a successful task pipeline. HTTP error responses fail the stage; the current retry
-configuration does not retry POST requests on HTTP errors.
+Report a submission to the Manytask platform via its [REST API](04_rest_api.md). Used in `report_pipeline`
+after each task pipeline. The checker supplies `OK` for a successful pipeline and `FAIL` for a
+failed pipeline, including tasks skipped because the global pipeline failed. No course config
+changes are needed. On failure the plugin skips the configured score template and sends
+`score=unavailable`. The verdict-aware API logs the attempt and preserves the grade.
+Older servers reject this value with HTTP 400 before updating the grade, even when
+`allow_reduction` is enabled. Deploy the API first so it can accept failures as soon as the checker sends them.
+An HTTP error fails the stage. The current retry configuration sends the POST request only once on HTTP errors.
 
 Provide exactly one non-empty RMS identifier, `username` or `user_id`. Blank values are treated as unset.
 This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
@@ -199,6 +204,7 @@ This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
 | `username` | `str` | if `user_id` is unset | — | Student's username in RMS. |
 | `user_id` | `str` | if `username` is unset | — | Student's user ID in RMS. |
 | `task_name` | `str` | yes | — | Task identifier as registered in `.manytask.yml`. |
+| `verdict` | `str` | no | `OK` | Submission verdict. In `report_pipeline`, the checker sets this from the pipeline result. Only `OK` updates scores. |
 | `score` | `float \| int \| null` | yes | — | Score to report, in `[0.0, 1.0]` (bonus scores may exceed `1.0` but float larger than `2.0` will not be accepted). |
 | `report_url` | `AnyUrl` | yes | — | Full score endpoint URL: `https://<host>/api/<course_name>/report`. The plugin uses it as given. |
 | `report_token` | `str` | yes | — | Authentication token for the Manytask API. |

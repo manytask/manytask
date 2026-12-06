@@ -11,6 +11,7 @@ import urllib3
 from pydantic import AnyUrl, ConfigDict, field_validator, model_validator
 
 from checker.exceptions import PluginExecutionFailed
+from checker.verdict import SubmissionVerdict
 
 from .base import PluginABC, PluginOutput
 
@@ -28,12 +29,17 @@ class ManytaskPlugin(PluginABC):
     class Args(PluginABC.Args):
         model_config = ConfigDict(hide_input_in_errors=True)
 
-        origin: Optional[str] = None  # as pydantic does not support | in older python versions
+        origin: Optional[str] = (
+            None  # as pydantic does not support | in older python versions
+        )
         patterns: list[str] = ["*"]
         username: str | None = None
         user_id: str | None = None
         task_name: str
-        score: int | float | None  # TODO: validate score is in [0, 1] (bonus score is higher than 1)
+        verdict: SubmissionVerdict = SubmissionVerdict.OK
+        score: (
+            int | float | None
+        )  # TODO: validate score is in [0, 1] (bonus score is higher than 1)
         report_url: AnyUrl
         report_token: str
         check_deadline: bool
@@ -57,7 +63,9 @@ class ManytaskPlugin(PluginABC):
         output: list[str] = []
 
         if not args.send_time.tzinfo:
-            output.append("Warning: No timezone provided for send_time, possible time miscalculations")
+            output.append(
+                "Warning: No timezone provided for send_time, possible time miscalculations"
+            )
         try:
             send_time_formatted = args.send_time.strftime(self.DEFAULT_TIME_FORMAT)
         except ValueError as e:
@@ -69,12 +77,15 @@ class ManytaskPlugin(PluginABC):
             else ("user_id", args.user_id)
         )
 
-        # Do not expose token in logs.
+        # Older servers ignore verdict: a missing score awards full points and a
+        # numeric score updates the grade. They reject this marker before writing.
+        score = args.score if args.verdict is SubmissionVerdict.OK else "unavailable"
         data = {
             "token": args.report_token,
             "task": args.task_name,
+            "verdict": args.verdict.value,
             identifier_field: identifier,
-            "score": args.score,
+            "score": score,
             "check_deadline": args.check_deadline,
             "allow_reduction": args.allow_reduction,
             "submit_time": send_time_formatted,
@@ -93,7 +104,7 @@ class ManytaskPlugin(PluginABC):
             result = response.json()
             output.append(
                 f"Report for task '{args.task_name}' for user '{identifier}', "
-                f"requested score: {args.score}, result score: {result['score']}"
+                f"verdict: {args.verdict}, requested score: {score}, result score: {result['score']}"
             )
             return PluginOutput(output="\n".join(output))
         except (json.JSONDecodeError, KeyError):
@@ -105,7 +116,9 @@ class ManytaskPlugin(PluginABC):
         data: dict[str, Any],
         files: dict[str, tuple[str, IO[bytes]]] | None,
     ) -> requests.Response:
-        retry_strategy = urllib3.Retry(total=3, backoff_factor=1, status_forcelist=[408, 500, 502, 503, 504])
+        retry_strategy = urllib3.Retry(
+            total=3, backoff_factor=1, status_forcelist=[408, 500, 502, 503, 504]
+        )
         adapter = requests.adapters.HTTPAdapter(max_retries=retry_strategy)
         session = requests.Session()
         session.mount("https://", adapter)
@@ -130,7 +143,9 @@ class ManytaskPlugin(PluginABC):
         return response
 
     @staticmethod
-    def _collect_files_to_send(origin: str, patterns: list[str]) -> dict[str, tuple[str, IO[bytes]]]:
+    def _collect_files_to_send(
+        origin: str, patterns: list[str]
+    ) -> dict[str, tuple[str, IO[bytes]]]:
         source_dir = Path(origin)
         return {
             path.name: (str(path.relative_to(source_dir)), open(path, "rb"))
