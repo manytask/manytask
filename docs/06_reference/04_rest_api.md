@@ -20,3 +20,6 @@ However, you can implement your own checker just use the Manytask api. Note that
 The `/report` form accepts `OK` and `FAIL` verdicts. An omitted verdict defaults to `OK`.
 An `OK` report without a score uses the task maximum. A `FAIL` report keeps the existing
 score and grade and returns the existing task score, or zero when no score exists.
+
+Accepted reports are stored with their verdict and submission and receipt times.
+Successful reports save the task score together with the history row. Reports require an existing enrollment.
