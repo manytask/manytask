@@ -7,6 +7,7 @@ from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
+from .verdict import SubmissionVerdict
 
 
 @dataclass
@@ -63,6 +64,15 @@ class TaskScore:
 
     score: int
     is_solved: bool
+
+
+@dataclass(frozen=True)
+class SubmissionReport:
+    """One reported attempt; score is in points before deadline penalties, or unavailable."""
+
+    submit_time: datetime
+    verdict: SubmissionVerdict = SubmissionVerdict.OK
+    score: int | None = None
 
 
 @dataclass
@@ -181,6 +191,21 @@ class StorageApi(ABC):
         *,
         is_solved: bool | None = None,
     ) -> int: ...
+
+    @abstractmethod
+    def store_submission(
+        self,
+        course_name: str,
+        username: str,
+        task_name: str,
+        submission: SubmissionReport,
+        update_fn: Callable[..., Any] | None = None,
+    ) -> int:
+        """Append a report for an enrolled user, atomically updating the score only for OK.
+
+        Return the resulting task score; OK reports require an update function.
+        """
+        ...
 
     @abstractmethod
     def create_course(
