@@ -742,16 +742,24 @@ def test_parse_flags_invalid_date(app):
     assert result == timedelta()
 
 
-def test_update_score_after_deadline(app):
-    course, group, task = app.storage_api.find_task(TEST_COURSE_NAME, TEST_TASK_NAME)
-    score = 100
-    flags = ""
-    old_score = 0
-    submit_time = datetime.now(ZoneInfo("UTC"))
+@pytest.mark.parametrize(
+    ("submit_time", "expected_score"),
+    [
+        pytest.param(datetime(2025, 9, 4, 23, 59, 59, tzinfo=ZoneInfo("UTC")), 100, id="before-end"),
+        pytest.param(datetime(2025, 9, 5, tzinfo=ZoneInfo("UTC")), 0, id="at-end"),
+    ],
+)
+def test_update_score_at_deadline_boundary(
+    mock_course: MockCourseBase, submit_time: datetime, expected_score: int
+) -> None:
+    group = ManytaskGroupConfig(
+        group="test",
+        start=datetime(2025, 9, 1, tzinfo=ZoneInfo("UTC")),
+        end=datetime(2025, 9, 5, tzinfo=ZoneInfo("UTC")),
+    )
+    task = ManytaskTaskConfig(task=TEST_TASK_NAME, score=100)
 
-    # Test with check_deadline=True
-    result = _update_score(course, group, task, score, flags, old_score, submit_time, check_deadline=True)
-    assert result == score * group.get_current_percent_multiplier(submit_time, course.deadlines_type)
+    assert _update_score(mock_course, group, task, 100, "", 0, submit_time) == expected_score
 
 
 @pytest.mark.parametrize(("score", "expected_score"), [(13, 10), (11, 8)])
