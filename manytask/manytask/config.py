@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from manytask_schedule import DeadlineMode, DeadlineSchedule
 from pydantic import AnyUrl, BaseModel, Field, StrictBool, field_validator, model_validator
 
 from manytask.course import CourseStatus, ManytaskDeadlinesType
-from manytask.utils.generic import SECONDS_PER_DAY, format_remaining, lerp
+from manytask.utils.generic import SECONDS_PER_DAY, format_remaining
 
 MAX_COURSE_NAME_LENGTH = 100
 
@@ -240,15 +241,10 @@ class ManytaskTaskConfig(BaseModel):
         return self.task
 
 
-class ManytaskGroupConfig(BaseModel):
+class ManytaskGroupConfig(DeadlineSchedule):
     group: str
 
     enabled: bool = True
-
-    # Note: use Optional/Union[...] instead of ... | None as pydantic does not support | in older python versions
-    start: datetime
-    steps: dict[float, Union[datetime, timedelta]] = Field(default_factory=dict)
-    end: Union[datetime, timedelta]
 
     tasks: list[ManytaskTaskConfig] = Field(default_factory=list)
 
@@ -267,36 +263,6 @@ class ManytaskGroupConfig(BaseModel):
             return self.get_percents_before_deadline()
         else:
             return self.get_percents_after_deadline()[1:]
-
-    def get_deadline(self, date_or_delta: datetime | timedelta) -> datetime:
-        if isinstance(date_or_delta, datetime):
-            return date_or_delta
-        return self.start + date_or_delta
-
-    def get_current_percent_multiplier(self, now: datetime, deadlines_type: ManytaskDeadlinesType) -> float:
-        if now.tzinfo is not None:
-            now = now.astimezone(timezone.utc)
-        if now >= self.get_deadline(self.end):
-            return 0.0
-        last_point = None
-        for date, percent in self.get_percents_after_deadline():
-            if now >= date:
-                last_point = (date, percent)
-                continue
-
-            if deadlines_type == ManytaskDeadlinesType.HARD or last_point is None:
-                break
-            start = last_point[0]
-            if start.tzinfo is not None:
-                start = start.astimezone(timezone.utc)
-            return lerp(
-                p1=(0.0, last_point[1]),
-                p2=((date - start).total_seconds(), percent),
-                x=(now - start).total_seconds(),
-            )
-
-        # None if now is before start, ok if last_point[1] is zero
-        return (last_point and last_point[1]) or 0.0
 
     @staticmethod
     def _axis_label(dt: datetime, *, date_only: bool = False) -> str:
@@ -353,52 +319,11 @@ class ManytaskGroupConfig(BaseModel):
             "hint": hint,
         }
 
-    def replace_timezone(self, timezone: ZoneInfo) -> None:
-        self.start = self.start.replace(tzinfo=timezone)
-        self.end = self.end.replace(tzinfo=timezone) if isinstance(self.end, datetime) else self.end
-        self.steps = {
-            percent: value.replace(tzinfo=timezone) if isinstance(value, datetime) else value
-            for percent, value in self.steps.items()
-        }
 
-    @model_validator(mode="after")
-    def check_dates(self) -> "ManytaskGroupConfig":
-        # check end
-        if isinstance(self.end, timedelta) and self.end < timedelta():
-            raise ValueError(f"end timedelta <{self.end}> should be positive")
-        if isinstance(self.end, datetime) and self.end < self.start:
-            raise ValueError(f"end datetime <{self.end}> should be after the start <{self.start}>")
-
-        # check steps
-        last_step_date_or_delta: datetime | timedelta = self.start
-        for _, date_or_delta in self.steps.items():
-            step_date = self.start + date_or_delta if isinstance(date_or_delta, timedelta) else date_or_delta
-            last_step_date = (
-                self.start + last_step_date_or_delta
-                if isinstance(last_step_date_or_delta, timedelta)
-                else last_step_date_or_delta
-            )
-
-            if isinstance(date_or_delta, timedelta) and date_or_delta < timedelta():
-                raise ValueError(f"step timedelta <{date_or_delta}> should be positive")
-            if isinstance(date_or_delta, datetime) and date_or_delta <= self.start:
-                raise ValueError(f"step datetime <{date_or_delta}> should be after the start {self.start}")
-
-            if step_date <= last_step_date:
-                raise ValueError(
-                    f"step datetime/timedelta <{date_or_delta}> "
-                    f"should be after the last step <{last_step_date_or_delta}>"
-                )
-            last_step_date_or_delta = date_or_delta
-
-        return self
-
-
-class ManytaskDeadlinesConfig(BaseModel):
+class ManytaskDeadlinesConfig(DeadlineMode):
     timezone: str
 
     # Note: use Optional/Union[...] instead of ... | None as pydantic does not support | in older python versions
-    deadlines: ManytaskDeadlinesType = ManytaskDeadlinesType.HARD
     max_submissions: Optional[int] = None
     submission_penalty: float = 0
 

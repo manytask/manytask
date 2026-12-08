@@ -7,6 +7,8 @@ from enum import Enum
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from manytask_schedule import ManytaskDeadlinesType as ManytaskDeadlinesType
+
 logger = logging.getLogger(__name__)
 DEFAULT_TIMEZONE = ZoneInfo("Europe/Moscow")
 
@@ -22,11 +24,6 @@ class CourseStatus(Enum):
 
 def get_current_time(tz: ZoneInfo = DEFAULT_TIMEZONE) -> datetime:
     return datetime.now(tz=tz)
-
-
-class ManytaskDeadlinesType(Enum):
-    HARD = "hard"
-    INTERPOLATE = "interpolate"
 
 
 @dataclass

@@ -158,7 +158,7 @@ enable = ["R0801"]
 min-similarity-lines = 3
 
 [tool.setuptools]
-packages = ["manytask"]
+packages = ["manytask_schedule", "manytask"]
 
 [tool.setuptools.dynamic]
 version = {file = "VERSION"}

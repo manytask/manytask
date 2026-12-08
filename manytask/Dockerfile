@@ -29,6 +29,7 @@ WORKDIR /app
 
 COPY --from=app_builder /app/.venv /app/.venv
 
+COPY checker/checker/schedule/ /app/manytask_schedule/
 COPY manytask/manytask/ /app/manytask
 COPY course-template/ /app/course-template/
 COPY manytask/VERSION /app/VERSION
