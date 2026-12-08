@@ -1819,7 +1819,8 @@ def test_assign_program_manager_allowed_for_namespace_admin(app, authenticated_c
     user_on_namespace.namespace_id = 1
     added = []
 
-    def add_user_to_namespace(*, namespace_id, username, role, assigned_by_username):
+    def add_user_to_namespace(*, namespace_id, username, role, assigned_by_username, sync_access):
+        sync_access("1")
         added.append((namespace_id, username, role))
         return user_on_namespace
 

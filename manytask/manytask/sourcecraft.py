@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import quote
 
 import grpc
 import httpx
@@ -22,6 +23,8 @@ from yandex.cloud.iam.v1.iam_token_service_pb2_grpc import IamTokenServiceStub
 from yandex.cloud.iam.v1.yandex_passport_user_account_service_pb2 import GetUserAccountByLoginRequest
 from yandex.cloud.iam.v1.yandex_passport_user_account_service_pb2_grpc import YandexPassportUserAccountServiceStub
 from yandexcloud._sdk import SDK
+
+from manytask.rms_types import NamespaceAccess, RepositoryAccess, SpaceId
 
 from .abstract import RmsApi, RmsApiException, RmsUser
 from .course import ProtectedBranchSettings
@@ -194,7 +197,7 @@ class SourceCraftApi(RmsApi):
         repo_slug: str,
         role: str,
         user_id: str,
-    ) -> None:
+    ) -> RepositoryAccess:
         # POST /roles is idempotent on the SourceCraft side: re-posting a role
         # that already exists returns 200 OK. That means create_project can be
         # safely re-invoked to recover a partial setup (repo created, role
@@ -223,8 +226,10 @@ class SourceCraftApi(RmsApi):
                 response = self._post_repo_role(repo_slug, payload)
                 if response.status_code != HTTPStatus.OK:
                     raise RmsApiException(f"Failed to add repo role: {response.json()}")
+                return RepositoryAccess.INVITED
             else:
                 raise RmsApiException(f"Failed to add repo role: {response.json()}")
+        return RepositoryAccess.GRANTED
 
     def _invite_user(self, user_id: str) -> str:
         user = self.get_rms_user_by_id(user_id)
@@ -287,7 +292,7 @@ class SourceCraftApi(RmsApi):
     def create_students_group(
         self,
         course_students_group: str,
-        parent_group_id: int | None = None,
+        parent_group_id: SpaceId | None = None,
     ) -> None:
         """Do nothing.
 
@@ -365,7 +370,7 @@ class SourceCraftApi(RmsApi):
         organization_id = self._organization_id()
         return [
             f"{self._org_slug}/{repository['slug']}"
-            for repository in self._list(f"orgs/id:{organization_id}/repos", "repositories")
+            for repository in self._list(f"orgs/id:{quote(organization_id, safe='')}/repos", "repositories")
             if repository["slug"].startswith(f"{group_path}-")
         ]
 
@@ -388,7 +393,7 @@ class SourceCraftApi(RmsApi):
         course_public_repo: str,
         ci_config_path: str,
         protected_branches: list[ProtectedBranchSettings],
-    ) -> None:
+    ) -> RepositoryAccess:
         """Create a personal repo for a student.
 
         :param rms_user: User information
@@ -414,7 +419,7 @@ class SourceCraftApi(RmsApi):
             template_id=response.json()["id"],
         )
 
-        self._add_repo_role(student_repo_slug, "developer", rms_user.id)
+        return self._add_repo_role(student_repo_slug, "developer", rms_user.id)
 
     def get_url_for_task_base(self, course_public_repo: str, default_branch: str) -> str:
         """Get URL for task base directory in the public repository.
@@ -497,53 +502,40 @@ class SourceCraftApi(RmsApi):
             name=data["display_name"],
         )
 
-    def _organization_id(self) -> int:
+    def _organization_id(self) -> str:
         response = self._request("GET", f"orgs/{self._org_slug}")
         if response.status_code != HTTPStatus.OK:
             raise RmsApiException(f"Cannot verify configured SourceCraft organization (HTTP {response.status_code})")
         organization = response.json()
         identifier = organization.get("id")
-        if (
-            organization.get("slug") != self._org_slug
-            or not isinstance(identifier, str)
-            or not identifier.isascii()
-            or not identifier.isdecimal()
-            or not 0 < int(identifier) < 2**63
-        ):
-            raise RmsApiException("SourceCraft organization returned an unrecognized identifier")
-        return int(identifier)
+        if organization.get("slug") != self._org_slug or not isinstance(identifier, str) or not identifier.strip():
+            raise RmsApiException("The response did not identify the configured SourceCraft organization")
+        return identifier
 
-    def create_namespace_group(self, name: str, path: str, description: str | None = None) -> int:
-        """Attach the namespace to the configured existing organization."""
+    def create_namespace_group(self, name: str, path: str, description: str | None = None) -> str:
         return self._organization_id()
 
-    def add_user_to_namespace_group(
-        self,
-        gitlab_group_id: int,
-        rms_id: str,
-    ) -> None:
-        # TODO: invite user to org?
-        return None
+    def set_namespace_access(self, space_id: SpaceId, rms_id: str, *, grant: bool) -> NamespaceAccess:
+        # Manytask namespace roles do not confer organization-wide IAM privileges.
+        return NamespaceAccess.EXTERNAL
 
-    def remove_user_from_namespace_group(
-        self,
-        gitlab_group_id: int,
-        rms_id: str,
-    ) -> None:
-        raise NotImplementedError("remove_user_from_namespace_group method not implemented yet")
+    def add_user_to_namespace_group(self, gitlab_group_id: SpaceId, rms_id: str) -> None:
+        raise RmsApiException("Organization membership is managed outside Manytask")
 
-    def create_course_group(self, parent_group_id: int | None, course_name: str, course_slug: str) -> int:
-        """Verify the organization's identity for this course's repository slug prefix."""
+    def remove_user_from_namespace_group(self, gitlab_group_id: SpaceId, rms_id: str) -> None:
+        raise RmsApiException("Organization membership is managed outside Manytask")
+
+    def create_course_group(self, parent_group_id: SpaceId | None, course_name: str, course_slug: str) -> str:
         organization_id = self._organization_id()
-        if parent_group_id not in {None, -1, organization_id}:
+        if parent_group_id not in {None, -1} and str(parent_group_id) != organization_id:
             raise RmsApiException("The course namespace refers to a different SourceCraft organization")
         return organization_id
 
-    def delete_group(self, group_id: int) -> None:
+    def delete_group(self, group_id: SpaceId) -> None:
         raise RmsApiException("SourceCraft courses share the configured organization, which Manytask cannot delete")
 
     def delete_project(self, project_id: int) -> None:
         raise RmsApiException("SourceCraft repository deletion requires a verified Manytask course binding")
 
-    def get_group_path_by_id(self, group_id: int) -> str | None:
-        return self._org_slug if group_id in {-1, self._organization_id()} else None
+    def get_group_path_by_id(self, group_id: SpaceId) -> str | None:
+        return self._org_slug if str(group_id) in {"-1", self._organization_id()} else None

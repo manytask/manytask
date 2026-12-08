@@ -245,9 +245,10 @@ def test_create_project_is_idempotent_when_repo_already_exists(sourcecraft_api: 
         raise AssertionError(f"unexpected request {method} {path}")
 
     with patch.object(sourcecraft_api, "_request", side_effect=side_effect):
-        sourcecraft_api.create_project(
+        access = sourcecraft_api.create_project(
             rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
         )
+        assert access == "granted"
 
 
 @pytest.mark.parametrize("status", [HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY])
@@ -285,9 +286,10 @@ def test_existing_student_repo_recovery_grants_role_to_invitee(
         patch.object(sourcecraft_api, "_request", side_effect=respond),
         patch.object(sourcecraft_api, "get_rms_user_by_id", return_value=rms_user) as get_user,
     ):
-        sourcecraft_api.create_project(
+        access = sourcecraft_api.create_project(
             rms_user, TEST_STUDENTS_GROUP, TEST_PUBLIC_REPO, TEST_CI_CONFIG_PATH, TEST_PROTECTED_BRANCHES
         )
+        assert access == "invited"
 
     get_user.assert_called_once_with(TEST_RMS_ID)
     assert invitations == [{"invitees": [{"slug": SOURCECRAFT_USERNAME}]}]
@@ -440,6 +442,17 @@ def test_course_group_rejects_another_organization(sourcecraft_api: SourceCraftA
     organization_id = "102856148310345268"
     response = _make_response(HTTPStatus.OK, {"id": organization_id, "slug": TEST_ORG})
     with patch.object(sourcecraft_api, "_request", return_value=response):
-        assert sourcecraft_api.create_namespace_group("School", "school") == int(organization_id)
+        assert sourcecraft_api.create_namespace_group("School", "school") == organization_id
         with pytest.raises(RmsApiException, match="different SourceCraft organization"):
             sourcecraft_api.create_course_group(199998888333337777, "Python", "python")
+
+
+def test_bind_namespace_exposes_externally_managed_access(sourcecraft_api: SourceCraftApi) -> None:
+    organization_id = "93e3be80-cde6-4e4b-b2cf-db0a9187b5c8"
+    response = _make_response(HTTPStatus.OK, {"id": organization_id, "slug": TEST_ORG})
+    with patch.object(sourcecraft_api, "_request", return_value=response) as request:
+        binding = sourcecraft_api.bind_namespace("School", "school", None, "teacher")
+        assert binding.space_id == organization_id
+        assert binding.creator_access == "externally_managed"
+        assert sourcecraft_api.set_namespace_access(binding.space_id, "teacher", grant=False) == binding.creator_access
+        request.assert_called_once_with("GET", f"orgs/{TEST_ORG}")

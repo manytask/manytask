@@ -16,6 +16,8 @@ from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
 
+from manytask.rms_types import SpaceId
+
 from . import models
 from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, TaskScore
 from .config import (
@@ -2067,7 +2069,7 @@ class DataBaseApi(StorageApi):
         name: str,
         slug: str,
         description: str | None,
-        gitlab_group_id: int,
+        gitlab_group_id: SpaceId,
         created_by_username: str,
     ) -> models.Namespace:
         """Create a new namespace and assign creator as namespace_admin.
@@ -2242,6 +2244,8 @@ class DataBaseApi(StorageApi):
         username: str,
         role: str,
         assigned_by_username: str,
+        *,
+        sync_access: Callable[[str], None] | None = None,
     ) -> models.UserOnNamespace:
         """Add a user to a namespace with a specific role.
 
@@ -2302,6 +2306,9 @@ class DataBaseApi(StorageApi):
             session.add(user_on_namespace)
 
             try:
+                session.flush()
+                if sync_access is not None:
+                    sync_access(user.rms_id)
                 session.commit()
 
                 session.refresh(user_on_namespace)
@@ -2314,10 +2321,6 @@ class DataBaseApi(StorageApi):
                     namespace_id,
                     role,
                 )
-
-                _ = user_on_namespace.id
-                _ = user_on_namespace.user_id
-                _ = user_on_namespace.namespace_id
 
                 session.expunge(user_on_namespace)
                 session.expunge(user)
@@ -2332,6 +2335,10 @@ class DataBaseApi(StorageApi):
                     username,
                     namespace_id,
                 )
+                raise
+
+            except Exception:
+                session.rollback()
                 raise
 
     def get_namespace_users(self, namespace_id: int) -> list[tuple[int, str]]:

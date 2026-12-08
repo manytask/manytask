@@ -5,6 +5,8 @@ from typing import Any, Callable, Iterable
 
 from authlib.integrations.flask_client import OAuth
 
+from manytask.rms_types import NamespaceAccess, NamespaceBinding, RepositoryAccess, SpaceId
+
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
 
@@ -298,7 +300,7 @@ class StorageApi(ABC):
         name: str,
         slug: str,
         description: str | None,
-        gitlab_group_id: int,
+        gitlab_group_id: SpaceId,
         created_by_username: str,
     ) -> Any: ...
 
@@ -324,6 +326,8 @@ class StorageApi(ABC):
         username: str,
         role: str,
         assigned_by_username: str,
+        *,
+        sync_access: Callable[[str], None] | None = None,
     ) -> Any: ...
 
     @abstractmethod
@@ -426,7 +430,7 @@ class RmsApi(ABC):
     def create_students_group(
         self,
         course_students_group: str,
-        parent_group_id: int | None = None,
+        parent_group_id: SpaceId | None = None,
     ) -> Any:
         """
         :returns: Group object or None
@@ -438,25 +442,37 @@ class RmsApi(ABC):
         self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
     ) -> None: ...
 
+    def bind_namespace(self, name: str, slug: str, description: str | None, creator_id: str) -> NamespaceBinding:
+        space = self.create_namespace_group(name, slug, description)
+        access = self.set_namespace_access(space, creator_id, grant=True)
+        return NamespaceBinding(space, access)
+
+    def set_namespace_access(self, space_id: SpaceId, rms_id: str, *, grant: bool) -> NamespaceAccess:
+        if grant:
+            self.add_user_to_namespace_group(gitlab_group_id=space_id, rms_id=rms_id)
+        else:
+            self.remove_user_from_namespace_group(gitlab_group_id=space_id, rms_id=rms_id)
+        return NamespaceAccess.APPLIED
+
     @abstractmethod
     def create_namespace_group(
         self,
         name: str,
         path: str,
         description: str | None = None,
-    ) -> int: ...
+    ) -> SpaceId: ...
 
     @abstractmethod
     def add_user_to_namespace_group(
         self,
-        gitlab_group_id: int,
+        gitlab_group_id: SpaceId,
         rms_id: str,
     ) -> None: ...
 
     @abstractmethod
     def remove_user_from_namespace_group(
         self,
-        gitlab_group_id: int,
+        gitlab_group_id: SpaceId,
         rms_id: str,
     ) -> None: ...
 
@@ -483,7 +499,7 @@ class RmsApi(ABC):
         course_public_repo: str,
         ci_config_path: str,
         protected_branches: list[ProtectedBranchSettings],
-    ) -> None: ...
+    ) -> RepositoryAccess: ...
 
     @abstractmethod
     def list_group_projects(self, group_path: str) -> list[str]: ...
@@ -534,23 +550,23 @@ class RmsApi(ABC):
     @abstractmethod
     def create_course_group(
         self,
-        parent_group_id: int | None,
+        parent_group_id: SpaceId | None,
         course_name: str,
         course_slug: str,
-    ) -> int:
+    ) -> SpaceId:
         """
         :returns: course_group_id
         """
         ...
 
     @abstractmethod
-    def delete_group(self, group_id: int) -> None: ...
+    def delete_group(self, group_id: SpaceId) -> None: ...
 
     @abstractmethod
     def delete_project(self, project_id: int) -> None: ...
 
     @abstractmethod
-    def get_group_path_by_id(self, group_id: int) -> str | None: ...
+    def get_group_path_by_id(self, group_id: SpaceId) -> str | None: ...
 
 
 @dataclass

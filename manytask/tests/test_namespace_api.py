@@ -95,9 +95,13 @@ def test_create_namespace_as_instance_admin(client_with_db, session, mock_sessio
 
     set_session(client_with_db, mock_session_admin)
 
-    data = create_namespace(
-        client_with_db, name="HSE", slug="hse-namespace", description="Namespace for Higher School of Economics courses"
+    response = post_json(
+        client_with_db,
+        "/api/namespaces",
+        {"name": "HSE", "slug": "hse-namespace", "description": "Namespace for Higher School of Economics courses"},
     )
+    assert response.status_code == HTTPStatus.CREATED
+    data = response.get_json()
 
     assert "id" in data
     assert data["name"] == "HSE"
@@ -120,6 +124,7 @@ def test_create_namespace_as_instance_admin(client_with_db, session, mock_sessio
     assert user_on_namespace is not None
     assert user_on_namespace.role == UserOnNamespaceRole.NAMESPACE_ADMIN
     assert user_on_namespace.assigned_by_id == admin_user.id  # Self-assigned
+    assert response.headers["X-Manytask-RMS-Access"] == "applied"
 
 
 def test_create_namespace_as_regular_user(client_with_db, mock_session_regular):
@@ -890,6 +895,24 @@ def test_add_user_to_namespace_as_instance_admin(client_with_db, session, mock_s
     assert user_on_namespace.role == UserOnNamespaceRole.PROGRAM_MANAGER
 
 
+def test_failed_provider_grant_leaves_no_namespace_role(client_with_db, session, mock_session_admin, mocker):
+    set_session(client_with_db, mock_session_admin)
+    namespace = create_namespace(client_with_db, name="Course", slug="course")
+    user = get_user(session, "regular_user")
+    mocker.patch.object(
+        client_with_db.application.rms_api, "set_namespace_access", side_effect=RuntimeError("unavailable")
+    )
+
+    response = post_json(
+        client_with_db,
+        f"/api/namespaces/{namespace['id']}/users",
+        {"username": user.username, "role": ROLE_PROGRAM_MANAGER},
+    )
+
+    assert response.status_code == HTTPStatus.BAD_GATEWAY
+    assert session.query(UserOnNamespace).filter_by(user_id=user.id, namespace_id=namespace["id"]).count() == 0
+
+
 def test_add_user_to_namespace_as_namespace_admin(client_with_db, session, mock_session_admin, mock_session_regular):
     """Test that Namespace Admin can add users to their namespace."""
 
@@ -1520,3 +1543,26 @@ def test_remove_user_from_namespace_nonexistent_namespace(client_with_db, mock_s
     data = json.loads(response.data)
     assert "error" in data
     assert data["error"] == "Access denied"
+
+
+def test_opaque_namespace_binding_round_trip(
+    client_with_db: FlaskClient, session: Session, mock_session_admin: dict[str, Any], mocker: MockerFixture
+) -> None:
+    from manytask.rms_types import NamespaceAccess, NamespaceBinding
+
+    space_id = "space-4dd61343"
+    set_session(client_with_db, mock_session_admin)
+    mocker.patch.object(
+        client_with_db.application.rms_api,
+        "bind_namespace",
+        return_value=NamespaceBinding(space_id, NamespaceAccess.EXTERNAL),
+    )
+    slugs = {"external-space", "second-space"}
+    for slug in sorted(slugs):
+        response = post_json(client_with_db, "/api/namespaces", {"name": slug, "slug": slug})
+        assert response.status_code == HTTPStatus.CREATED
+        assert response.headers["X-Manytask-RMS-Access"] == "externally_managed"
+        assert response.json["gitlab_group_id"] == space_id
+    session.expire_all()
+    namespaces = session.query(Namespace).filter_by(gitlab_group_id=space_id).all()
+    assert {namespace.slug for namespace in namespaces} == slugs

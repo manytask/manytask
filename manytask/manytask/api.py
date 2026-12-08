@@ -14,6 +14,7 @@ from enum import Enum
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
+from manytask.rms_types import NamespaceAccess
 from manytask.abstract import RmsApiException, StorageApi, StoredUser
 from manytask.database import NamespaceNotEmptyError, TaskDisabledError
 
@@ -93,7 +94,7 @@ def _add_namespace_role(
     username: str,
     role: str,
     assigned_by_username: str,
-) -> tuple[Any, ResponseReturnValue | None]:
+) -> tuple[Any, NamespaceAccess | None, ResponseReturnValue | None]:
     """Give a user a role in a namespace, in the database and in the RMS group.
 
     Shared by the namespace users endpoint and the course access table, so both
@@ -104,11 +105,20 @@ def _add_namespace_role(
     :param username: manytask username of the user to add
     :param role: 'namespace_admin' or 'program_manager'
     :param assigned_by_username: manytask username of the acting admin
-    :return: tuple of (user_on_namespace, error_response); exactly one is not None
+    :return: stored membership and provider outcome, or an HTTP error
     """
     app: CustomFlask = current_app  # type: ignore
     storage_api = app.storage_api
     rms_api = app.rms_api
+
+    access = None
+
+    def sync_access(rms_id: str) -> None:
+        nonlocal access
+        try:
+            access = rms_api.set_namespace_access(namespace.gitlab_group_id, rms_id, grant=True)
+        except Exception as exc:
+            raise RmsApiException("Could not apply provider namespace access") from exc
 
     try:
         user_on_namespace = storage_api.add_user_to_namespace(
@@ -116,48 +126,41 @@ def _add_namespace_role(
             username=username,
             role=role,
             assigned_by_username=assigned_by_username,
+            sync_access=sync_access,
         )
     except NoResultFound as e:
         logger.warning("User %s not registered in manytask: %s", sanitize_log_data(username), str(e))
-        return None, (
-            jsonify(
-                ErrorResponse(
-                    error=f"User {username} is not registered in manytask. The user must log in at least once."
-                ).model_dump()
+        return (
+            None,
+            None,
+            (
+                jsonify(
+                    ErrorResponse(
+                        error=f"User {username} is not registered in manytask. The user must log in at least once."
+                    ).model_dump()
+                ),
+                HTTPStatus.NOT_FOUND,
             ),
-            HTTPStatus.NOT_FOUND,
         )
     except IntegrityError:
         logger.warning("User %s already has a role in namespace id=%s", sanitize_log_data(username), namespace_id)
-        return None, (
-            jsonify(ErrorResponse(error="User already has a role in this namespace").model_dump()),
-            HTTPStatus.CONFLICT,
+        return (
+            None,
+            None,
+            (
+                jsonify(ErrorResponse(error="User already has a role in this namespace").model_dump()),
+                HTTPStatus.CONFLICT,
+            ),
         )
     except ValueError as e:
         logger.error("Invalid role %s: %s", role, str(e))
-        return None, (jsonify(ErrorResponse(error=str(e)).model_dump()), HTTPStatus.BAD_REQUEST)
+        return None, None, (jsonify(ErrorResponse(error=str(e)).model_dump()), HTTPStatus.BAD_REQUEST)
 
-    # The RMS group membership is added only after the database row exists.
-    # TODO: откатить добавление в локальную БД, если добавление в группу RMS не удалось
-    try:
-        stored_user = storage_api.get_stored_user_by_username(username)
-        rms_api.add_user_to_namespace_group(
-            gitlab_group_id=namespace.gitlab_group_id,
-            rms_id=stored_user.rms_id,
-        )
-        logger.info(
-            "Added RMS user id=%s to group id=%s",
-            stored_user.rms_id,
-            namespace.gitlab_group_id,
-        )
-    except Exception as e:
-        logger.error("Failed to add user %s to RMS group: %s", sanitize_log_data(username), str(e))
-        return None, (
-            jsonify(ErrorResponse(error="Failed to add user to GitLab group").model_dump()),
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-        )
+    except RmsApiException as exc:
+        logger.exception("Could not apply namespace membership for %s", sanitize_log_data(username))
+        return None, None, (jsonify(ErrorResponse(error=str(exc)).model_dump()), HTTPStatus.BAD_GATEWAY)
 
-    return user_on_namespace, None
+    return user_on_namespace, access, None
 
 
 def _check_course_admin_access(course_name: str) -> ResponseReturnValue | None:
@@ -963,11 +966,8 @@ def create_namespace() -> ResponseReturnValue:
     try:
         rms_id = session["rms"]["rms_id"]
         logger.info("Creating GitLab group for namespace name=%s slug=%s", name, slug)
-        gitlab_group_id = rms_api.create_namespace_group(name=name, path=slug, description=description)
-        logger.info("GitLab group created with id=%s", gitlab_group_id)
-
-        rms_api.add_user_to_namespace_group(gitlab_group_id, rms_id)
-        logger.info("Added creator rms_id=%s to GitLab group id=%s as Maintainer", rms_id, gitlab_group_id)
+        binding = rms_api.bind_namespace(name, slug, description, rms_id)
+        gitlab_group_id = binding.space_id
 
         namespace = storage_api.create_namespace(
             name=name,
@@ -992,7 +992,11 @@ def create_namespace() -> ResponseReturnValue:
             description=namespace.description,
             gitlab_group_id=namespace.gitlab_group_id,
         )
-        return jsonify(response.model_dump()), HTTPStatus.CREATED
+        return (
+            jsonify(response.model_dump()),
+            HTTPStatus.CREATED,
+            {"X-Manytask-RMS-Access": binding.creator_access.value},
+        )
 
     except RuntimeError as e:
         logger.error("Failed to create GitLab group: %s", str(e))
@@ -1239,7 +1243,7 @@ def add_user_to_namespace(
         # Сначала добавляем в локальную БД (пользователь должен был хотя бы раз
         # залогиниться в manytask), затем в группу RMS — обе операции выполняет
         # общий помощник, который также используется таблицей доступа к курсу.
-        user_on_namespace, error = _add_namespace_role(
+        user_on_namespace, access, error = _add_namespace_role(
             namespace_id=namespace_id,
             namespace=namespace,
             username=target_username,
@@ -1263,7 +1267,8 @@ def add_user_to_namespace(
             namespace_id=user_on_namespace.namespace_id,
             role=role,
         )
-        return jsonify(response.model_dump()), HTTPStatus.CREATED
+        assert access is not None
+        return jsonify(response.model_dump()), HTTPStatus.CREATED, {"X-Manytask-RMS-Access": access.value}
 
     except Exception as e:
         logger.error(
@@ -1342,44 +1347,19 @@ def remove_user_from_namespace(namespace_id: int, user_id: int, namespace: Any) 
     username = session["manytask"]["username"]
 
     try:
-        try:
-            role, removed_rms_id = storage_api.remove_user_from_namespace(namespace_id, user_id)
-            logger.info(
-                "User %s removed user_id=%s (rms_id=%s, role=%s) from namespace id=%s in database",
-                username,
-                user_id,
-                removed_rms_id,
-                role,
-                namespace_id,
-            )
-        except NoResultFound:
-            logger.warning("User id=%s not found in namespace id=%s", user_id, namespace_id)
-            return jsonify(ErrorResponse(error="User not found in namespace").model_dump()), HTTPStatus.NOT_FOUND
-
-        try:
-            rms_api.remove_user_from_namespace_group(gitlab_group_id=namespace.gitlab_group_id, rms_id=removed_rms_id)
-            logger.info(
-                "User %s removed user rms_id=%s from GitLab group id=%s",
-                username,
-                removed_rms_id,
-                namespace.gitlab_group_id,
-            )
-        except Exception as e:
-            logger.error(
-                "Failed to remove user rms_id=%s from GitLab group id=%s: %s",
-                removed_rms_id,
-                namespace.gitlab_group_id,
-                str(e),
-            )
-
+        if user_id not in dict(storage_api.get_namespace_users(namespace_id)):
+            raise NoResultFound
+        member = storage_api.get_stored_user_by_db_id(user_id)
+        if member is None:
+            raise NoResultFound
+        access = rms_api.set_namespace_access(namespace.gitlab_group_id, member.rms_id, grant=False)
+        storage_api.remove_user_from_namespace(namespace_id, user_id)
         logger.info(
-            "User %s successfully removed user_id=%s from namespace id=%s",
-            username,
-            user_id,
-            namespace_id,
+            "User %s removed user %s from namespace %s; provider access: %s", username, user_id, namespace_id, access
         )
-        return "", HTTPStatus.NO_CONTENT
-
+        return "", HTTPStatus.NO_CONTENT, {"X-Manytask-RMS-Access": access.value}
+    except NoResultFound:
+        return jsonify(ErrorResponse(error="User not found in namespace").model_dump()), HTTPStatus.NOT_FOUND
     except Exception as e:
         logger.error(
             "Unexpected error removing user_id=%s from namespace id=%s by user=%s: %s",
@@ -1441,14 +1421,17 @@ def update_user_role_in_namespace(
 
         # If demoting to student, we need to remove from GitLab first
         # If GitLab fails, we don't want to change the database
+        headers = {}
         if new_role == "student":
             try:
-                rms_api.remove_user_from_namespace_group(gitlab_group_id=namespace.gitlab_group_id, rms_id=rms_id)
+                access = rms_api.set_namespace_access(namespace.gitlab_group_id, rms_id, grant=False)
+                headers["X-Manytask-RMS-Access"] = access.value
                 logger.info(
-                    "User %s removed user rms_id=%s from GitLab group id=%s (role change to student)",
+                    "Namespace demotion by %s for rms_id=%s in space=%s: %s",
                     username,
                     rms_id,
                     namespace.gitlab_group_id,
+                    access.value,
                 )
             except Exception as e:
                 logger.error(
@@ -1479,14 +1462,18 @@ def update_user_role_in_namespace(
             logger.warning("Invalid role %s: %s", new_role, str(e))
             return jsonify(ErrorResponse(error=str(e)).model_dump()), HTTPStatus.BAD_REQUEST
 
-        return jsonify(
-            {
-                "success": True,
-                "old_role": old_role,
-                "new_role": actual_new_role,
-                "user_id": user_id,
-            }
-        ), HTTPStatus.OK
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "old_role": old_role,
+                    "new_role": actual_new_role,
+                    "user_id": user_id,
+                }
+            ),
+            HTTPStatus.OK,
+            headers,
+        )
 
     except Exception as e:
         logger.error(
@@ -2016,7 +2003,7 @@ def assign_program_manager(course_name: str, validated_data: AssignProgramManage
         logger.warning("Namespace id=%s not accessible when assigning a program manager", namespace_id)
         return jsonify(ErrorResponse(error="Namespace not found").model_dump()), HTTPStatus.NOT_FOUND
 
-    user_on_namespace, error = _add_namespace_role(
+    user_on_namespace, access, error = _add_namespace_role(
         namespace_id=namespace_id,
         namespace=namespace,
         username=validated_data.username,
@@ -2040,4 +2027,5 @@ def assign_program_manager(course_name: str, validated_data: AssignProgramManage
         namespace_id=user_on_namespace.namespace_id,
         role=ROLE_PROGRAM_MANAGER,
     )
-    return jsonify(response.model_dump()), HTTPStatus.CREATED
+    assert access is not None
+    return jsonify(response.model_dump()), HTTPStatus.CREATED, {"X-Manytask-RMS-Access": access.value}

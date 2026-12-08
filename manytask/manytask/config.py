@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import AnyUrl, BaseModel, Field, StrictBool, field_validator, model_validator
 
 from manytask.course import CourseStatus, ManytaskDeadlinesType
+from manytask.rms_types import SpaceId
 from manytask.utils.generic import SECONDS_PER_DAY, format_remaining, lerp
 
 MAX_COURSE_NAME_LENGTH = 100
@@ -87,7 +88,7 @@ class NamespaceResponse(BaseModel):
     name: str
     slug: str
     description: Optional[str]
-    gitlab_group_id: int
+    gitlab_group_id: SpaceId
     gitlab_group_path: Optional[str] = None
 
 

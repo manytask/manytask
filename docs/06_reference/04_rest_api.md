@@ -20,3 +20,14 @@ However, you can implement your own checker just use the Manytask api. Note that
 The `/report` form accepts `OK` and `FAIL` verdicts. An omitted verdict defaults to `OK`.
 An `OK` report without a score uses the task maximum. A `FAIL` report keeps the existing
 score and grade and returns the existing task score, or zero when no score exists.
+
+## Namespace access
+
+Namespace responses retain the field `gitlab_group_id`. GitLab returns a numeric
+group ID. SourceCraft returns the configured organization's opaque ID as a string.
+
+Creating a namespace, assigning or removing a namespace member, and demoting a
+member to student return the provider outcome in the `X-Manytask-RMS-Access`
+response header. The value `applied` confirms the provider operation. The value
+`externally_managed` means Manytask recorded the local role and organization
+membership is managed separately in SourceCraft.

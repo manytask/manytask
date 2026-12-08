@@ -4,10 +4,24 @@ import re
 from datetime import datetime
 from typing import Any, List, Optional
 
-from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, MetaData, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    MetaData,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, DynamicMapped, Mapped, mapped_column, relationship, validates
 from sqlalchemy.types import TypeDecorator
+
+from manytask.rms_types import SpaceId
 
 from .course import Course as AppCourse
 from .course import CourseConfig as AppCourseConfig
@@ -60,6 +74,23 @@ class UserOnNamespaceRole(enum.Enum):
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=convention)
+
+
+class ProviderSpaceId(TypeDecorator[SpaceId]):
+    """Keep integer GitLab group IDs and opaque provider strings distinct on disk."""
+
+    impl = String
+    cache_ok = True
+
+    def process_bind_param(self, value: SpaceId | None, dialect: Dialect) -> str | None:
+        if value is None:
+            return None
+        return f"rms:{value}" if isinstance(value, str) else str(value)
+
+    def process_result_value(self, value: str | None, dialect: Dialect) -> SpaceId | None:
+        if value is None:
+            return None
+        return value[4:] if value.startswith("rms:") else int(value)
 
 
 class FloatDatetimeDict(TypeDecorator[Optional[dict[float, datetime]]]):
@@ -175,12 +206,21 @@ class User(Base):
 
 class Namespace(Base):
     __tablename__ = "namespaces"
+    __table_args__ = (
+        Index(
+            "uq_namespaces_dedicated_group",
+            "gitlab_group_id",
+            unique=True,
+            postgresql_where=text("gitlab_group_id NOT LIKE 'rms:%'"),
+            sqlite_where=text("gitlab_group_id NOT LIKE 'rms:%'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]
     slug: Mapped[str] = mapped_column(unique=True)
     description: Mapped[Optional[str]]
-    gitlab_group_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    gitlab_group_id: Mapped[SpaceId] = mapped_column(ProviderSpaceId())
     created_by_id: Mapped[int] = mapped_column(ForeignKey(User.id))
 
     # relationships

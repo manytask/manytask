@@ -1,6 +1,8 @@
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
+from manytask.rms_types import RepositoryAccess, SpaceId
+
 from .abstract import RmsApi, RmsApiException, RmsUser
 from .course import ProtectedBranchSettings
 
@@ -103,7 +105,7 @@ class MockRmsApi(RmsApi):
     def create_students_group(
         self,
         course_students_group: str,
-        parent_group_id: int | None = None,
+        parent_group_id: SpaceId | None = None,
     ) -> Any:
         if course_students_group not in self.groups:
             self.groups[course_students_group] = MockRmsGroup(name=course_students_group)
@@ -133,7 +135,7 @@ class MockRmsApi(RmsApi):
 
         return group_id
 
-    def add_user_to_namespace_group(self, gitlab_group_id: int, rms_id: str) -> None:
+    def add_user_to_namespace_group(self, gitlab_group_id: SpaceId, rms_id: str) -> None:
         """Add a user to a namespace group (mock implementation).
 
         :param gitlab_group_id: GitLab group ID
@@ -151,7 +153,7 @@ class MockRmsApi(RmsApi):
         if rms_id not in self.groups[group_path].members:
             self.groups[group_path].members.append(rms_id)
 
-    def remove_user_from_namespace_group(self, gitlab_group_id: int, rms_id: str) -> None:
+    def remove_user_from_namespace_group(self, gitlab_group_id: SpaceId, rms_id: str) -> None:
         """Remove a user from a namespace group (mock implementation).
 
         :param gitlab_group_id: GitLab group ID
@@ -192,14 +194,14 @@ class MockRmsApi(RmsApi):
         course_public_repo: str,
         ci_config_path: str,
         protected_branches: List[ProtectedBranchSettings],
-    ) -> None:
+    ) -> RepositoryAccess:
         project_path = f"{course_students_group}/{rms_user.username}"
         if project_path in self.projects:
             # Add user as member if not already
             if rms_user.id not in self.projects[project_path].members:
                 self.projects[project_path].members.append(rms_user.id)
             self.ensure_project_settings(project_path, ci_config_path, protected_branches)
-            return
+            return RepositoryAccess.GRANTED
 
         # Create project if it doesn't exist
         project = MockRmsProject(name=rms_user.username, group=course_students_group, visibility="private")
@@ -212,6 +214,7 @@ class MockRmsApi(RmsApi):
         self.groups[course_students_group].projects[rms_user.username] = project
 
         self.ensure_project_settings(project_path, ci_config_path, protected_branches)
+        return RepositoryAccess.GRANTED
 
     def list_group_projects(self, group_path: str) -> List[str]:
         group = self.groups.get(group_path)
@@ -270,7 +273,7 @@ class MockRmsApi(RmsApi):
 
     def create_course_group(
         self,
-        parent_group_id: int | None,
+        parent_group_id: SpaceId | None,
         course_name: str,
         course_slug: str,
     ) -> int:
@@ -305,7 +308,7 @@ class MockRmsApi(RmsApi):
 
         return group_id
 
-    def delete_group(self, group_id: int) -> None:
+    def delete_group(self, group_id: SpaceId) -> None:
         """Delete a group (mock implementation).
 
         :param group_id: Group ID to delete
@@ -331,7 +334,7 @@ class MockRmsApi(RmsApi):
         """
         pass
 
-    def get_group_path_by_id(self, group_id: int) -> str | None:
+    def get_group_path_by_id(self, group_id: SpaceId) -> str | None:
         """Get the full path of a GitLab group by its ID (mock implementation).
 
         :param group_id: GitLab group ID

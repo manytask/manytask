@@ -20,6 +20,8 @@ import yaml
 from authlib.integrations.flask_client import OAuth
 from gitlab.exceptions import GitlabAuthenticationError, GitlabCreateError, GitlabGetError
 
+from manytask.rms_types import RepositoryAccess, SpaceId
+
 from .abstract import AuthApi, AuthenticatedUser, RmsApi, RmsApiException, RmsUser
 from .course import ProtectedBranchSettings
 from .utils.generic import check_oauth_authenticated
@@ -215,7 +217,7 @@ class GitLabApi(RmsApi, AuthApi):
         except StopIteration:
             raise RuntimeError(f"Unable to find project {project_name}")
 
-    def get_group_path_by_id(self, group_id: int) -> Optional[str]:
+    def get_group_path_by_id(self, group_id: SpaceId) -> Optional[str]:
         """Get the full path of a GitLab group by its ID.
 
         Args:
@@ -447,7 +449,7 @@ class GitLabApi(RmsApi, AuthApi):
         )
 
     def create_students_group(
-        self, course_students_group: str, parent_group_id: int | None = None
+        self, course_students_group: str, parent_group_id: SpaceId | None = None
     ) -> gitlab.v4.objects.Group | None:
         """Create a students group for a course.
 
@@ -549,7 +551,7 @@ class GitLabApi(RmsApi, AuthApi):
 
         return created_group.id
 
-    def add_user_to_namespace_group(self, gitlab_group_id: int, rms_id: str) -> None:
+    def add_user_to_namespace_group(self, gitlab_group_id: SpaceId, rms_id: str) -> None:
         """Add a user to a GitLab namespace group with Maintainer access.
 
         :param gitlab_group_id: GitLab group ID
@@ -573,7 +575,9 @@ class GitLabApi(RmsApi, AuthApi):
                     existing_member.access_level = gitlab.const.AccessLevel.MAINTAINER
                     existing_member.save()
                     logger.info("Updated user id=%s access level to Maintainer", rms_id)
-            except GitlabGetError:
+            except GitlabGetError as exc:
+                if exc.response_code != HTTPStatus.NOT_FOUND:
+                    raise
                 group.members.create(
                     {
                         "user_id": gitlab_user_id,
@@ -586,7 +590,7 @@ class GitLabApi(RmsApi, AuthApi):
             logger.error("Failed to get GitLab group id=%s: %s", gitlab_group_id, str(e))
             raise RuntimeError(f"Failed to get GitLab group {gitlab_group_id}: {str(e)}")
 
-    def remove_user_from_namespace_group(self, gitlab_group_id: int, rms_id: str) -> None:
+    def remove_user_from_namespace_group(self, gitlab_group_id: SpaceId, rms_id: str) -> None:
         """Remove a user from a GitLab namespace group.
 
         :param gitlab_group_id: GitLab group ID
@@ -602,7 +606,9 @@ class GitLabApi(RmsApi, AuthApi):
                 group.members.get(gitlab_user_id)
                 group.members.delete(gitlab_user_id)
                 logger.info("User id=%s removed from GitLab group id=%s", gitlab_user_id, gitlab_group_id)
-            except GitlabGetError:
+            except GitlabGetError as exc:
+                if exc.response_code != HTTPStatus.NOT_FOUND:
+                    raise
                 logger.warning(
                     "User id=%s is not a member of group id=%s, skipping removal",
                     gitlab_user_id,
@@ -613,7 +619,7 @@ class GitLabApi(RmsApi, AuthApi):
             logger.error("Failed to get GitLab group id=%s: %s", gitlab_group_id, str(e))
             raise RuntimeError(f"Failed to get GitLab group {gitlab_group_id}: {str(e)}")
 
-    def create_course_group(self, parent_group_id: int | None, course_name: str, course_slug: str) -> int:
+    def create_course_group(self, parent_group_id: SpaceId | None, course_name: str, course_slug: str) -> int:
         """Create a GitLab subgroup for a course inside a namespace group.
 
         :param parent_group_id: GitLab ID of the parent namespace group
@@ -672,7 +678,7 @@ class GitLabApi(RmsApi, AuthApi):
             )
             raise RuntimeError(f"Failed to create course group {course_slug}: {str(e)}")
 
-    def delete_group(self, group_id: int) -> None:
+    def delete_group(self, group_id: SpaceId) -> None:
         """Delete a GitLab group.
 
         :param group_id: GitLab group ID to delete
@@ -846,7 +852,7 @@ class GitLabApi(RmsApi, AuthApi):
         course_public_repo: str,
         ci_config_path: str,
         protected_branches: list[ProtectedBranchSettings],
-    ) -> None:
+    ) -> RepositoryAccess:
         logger.info("Creating project for user=%s in group=%s", rms_user.username, course_students_group)
 
         course_group_path = "/".join(course_students_group.split("/")[:-1])
@@ -885,7 +891,7 @@ class GitLabApi(RmsApi, AuthApi):
                 project = self._gitlab.projects.get(project.id)
                 self._grant_student_access(rms_user, project, self._get_project_by_name(course_public_repo))
                 self.ensure_project_settings(project, ci_config_path, protected_branches, enable_merge_requests=True)
-                return
+                return RepositoryAccess.GRANTED
 
         course_public_project = self._get_project_by_name(course_public_repo)
         logger.debug("Forking repo %s for user=%s", course_public_project.path_with_namespace, rms_user.username)
@@ -911,6 +917,7 @@ class GitLabApi(RmsApi, AuthApi):
         logger.info("Forked project created for user=%s repo=%s", rms_user.username, project.path_with_namespace)
         self._grant_student_access(rms_user, project, course_public_project)
         self.ensure_project_settings(project, ci_config_path, protected_branches, enable_merge_requests=True)
+        return RepositoryAccess.GRANTED
 
     def _grant_student_access(
         self,
