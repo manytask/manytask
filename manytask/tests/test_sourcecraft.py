@@ -416,3 +416,28 @@ def test_other_creation_errors_are_not_treated_as_existing_repositories(
         with pytest.raises(RmsApiException, match=error_code):
             sourcecraft_api.create_public_repo("unused", "failed-public")
     request.assert_called_once()
+
+
+def test_verified_public_template_retries_from_recorded_repository(sourcecraft_api: SourceCraftApi) -> None:
+    slug = "python-public"
+    repo = {
+        "id": "456",
+        "slug": slug,
+        "description": "Manytask course setup attempt",
+        "organization": {"slug": TEST_ORG},
+        "visibility": "public",
+    }
+    with patch.object(
+        sourcecraft_api,
+        "_request",
+        side_effect=[
+            _make_response(HTTPStatus.OK, repo),
+            _make_response(HTTPStatus.OK, {"template_type": "organizational"}),
+        ],
+    ) as request:
+        assert sourcecraft_api.provision_public_template(slug, "attempt", "456") == "456"
+        request.assert_called_with("PATCH", "repos/id:456", json={"template_type": "organizational"})
+    with patch.object(sourcecraft_api, "_request", return_value=_make_response(HTTPStatus.OK, repo)) as request:
+        with pytest.raises(RmsApiException, match="replaced"):
+            sourcecraft_api.provision_public_template(slug, "attempt", "789")
+        request.assert_called_once()

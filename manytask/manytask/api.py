@@ -18,6 +18,9 @@ from manytask.abstract import RmsApiException, StorageApi, StoredUser
 from manytask.database import NamespaceNotEmptyError, TaskDisabledError
 
 from .abstract import RmsApi, RmsUser
+from .course import CourseConfig
+from .utils.generic import generate_token_hex
+from .course_provisioning import CourseCreator, CourseCreationConflict, ProvisioningPaused, matching_reservation
 from .auth import requires_auth, requires_ready
 from .config import (
     AddUserToNamespaceRequest,
@@ -1582,123 +1585,54 @@ def create_course_api(validated_data: CreateCourseRequest) -> ResponseReturnValu
         namespace_slug = namespace.slug if namespace is not None else ""
         gitlab_course_group = f"{namespace_slug}/{course_slug}" if namespace_slug else course_slug
 
+        if app.app_config.rms == "sourcecraft":
+            gitlab_course_group = course_slug
+        creator = CourseCreator(storage_api, rms_api, app.app_config.rms)
         conflict = get_course_creation_conflict(storage_api, course_name, gitlab_course_group)
-        if conflict is not None:
-            return jsonify(ErrorResponse(error=conflict).model_dump()), HTTPStatus.CONFLICT
-
-        # RMS setup is retryable and may reuse existing resources. Preserve partial
-        # setup on failure: the RMS interface does not identify resources we own.
-        from datetime import datetime as dt
-
-        now = dt.now()
-        year = now.year
-        semester = "spring" if 1 <= now.month <= 6 else "fall"
-
-        gitlab_course_public_repo = f"{gitlab_course_group}/public-{year}-{semester}"
-        gitlab_course_students_group = f"{gitlab_course_group}/students-{year}-{semester}"
-        gitlab_default_branch = "main"
-
+        existing = storage_api.get_course(course_name) if conflict else None
         try:
-            logger.info(
-                "Creating GitLab course group under namespace group_id=%s",
-                namespace.gitlab_group_id if namespace else None,
-            )
-            course_group_id = rms_api.create_course_group(
-                parent_group_id=namespace.gitlab_group_id if namespace else None,
-                course_name=course_name,
-                course_slug=course_slug,
-            )
-            logger.info("Created course group with id=%s", course_group_id)
-        except RuntimeError as e:
-            logger.error("Failed to create course group: %s", str(e))
-            if "already exists" in str(e).lower():
-                return jsonify(
-                    ErrorResponse(error=f"Course with slug '{course_slug}' already exists").model_dump()
-                ), HTTPStatus.CONFLICT
-            return jsonify(
-                ErrorResponse(error=f"Failed to create course group: {str(e)}").model_dump()
-            ), HTTPStatus.INTERNAL_SERVER_ERROR
-
-        try:
-            logger.info("Creating public repo %s", gitlab_course_public_repo)
-            rms_api.create_public_repo(gitlab_course_group, gitlab_course_public_repo)
-            logger.info("Created public repo")
-        except Exception as e:
-            logger.error("Failed to create public repo: %s", str(e))
-            return jsonify(
-                ErrorResponse(error=f"Failed to create public repo: {str(e)}").model_dump()
-            ), HTTPStatus.INTERNAL_SERVER_ERROR
-
-        try:
-            logger.info("Creating students group %s", gitlab_course_students_group)
-            rms_api.create_students_group(gitlab_course_students_group, parent_group_id=course_group_id)
-            logger.info("Created students group")
-        except Exception as e:
-            logger.error("Failed to create students group: %s", str(e))
-            return jsonify(
-                ErrorResponse(error=f"Failed to create students group: {str(e)}").model_dump()
-            ), HTTPStatus.INTERNAL_SERVER_ERROR
-
-        try:
-            from .course import CourseConfig
-            from .utils.generic import generate_token_hex
-
-            course_config = CourseConfig(
-                course_name=course_name,
-                namespace_id=None if namespace_id == 0 else namespace_id,
-                gitlab_course_group=gitlab_course_group,
-                gitlab_course_public_repo=gitlab_course_public_repo,
-                gitlab_course_students_group=gitlab_course_students_group,
-                gitlab_default_branch=gitlab_default_branch,
-                registration_secret=generate_token_hex(16),
-                token=generate_token_hex(24),
-                show_allscores=True,
-            )
-
-            rms_api.configure_course_manytask_token(
-                gitlab_course_public_repo, gitlab_course_students_group, course_config.token
-            )
-
-            success = storage_api.create_course(course_config)
-
-            if not success:
-                logger.error("Course with name=%s already exists in database", course_name)
-                return jsonify(
-                    ErrorResponse(error=f"Course with name '{course_name}' already exists").model_dump()
-                ), HTTPStatus.CONFLICT
-
-            logger.info("Created course in database: %s", course_name)
-
-        except Exception as e:
-            logger.error("Failed to create course in database: %s", str(e), exc_info=True)
-            return jsonify(
-                ErrorResponse(error=f"Failed to create course in database: {str(e)}").model_dump()
-            ), HTTPStatus.INTERNAL_SERVER_ERROR
-
-        added_owners = []
-        if owner_rms_ids:
-            try:
-                course_id = storage_api.get_course_id_by_name(course_name)
-                if course_id is None:
-                    raise RuntimeError(f"Course {course_name} not found after creation")
-
-                added_owners = storage_api.add_course_owners(
-                    course_id=course_id,
+            if conflict:
+                if (
+                    existing is None
+                    or existing.provisioning is None
+                    or not matching_reservation(existing, namespace_id or None, gitlab_course_group)
+                    or owner_rms_ids
+                    and set(owner_rms_ids) != set(existing.provisioning.owner_rms_ids)
+                ):
+                    raise CourseCreationConflict(conflict)
+                gitlab_course_public_repo = existing.gitlab_course_public_repo
+                gitlab_course_students_group = existing.gitlab_course_students_group
+                added_owners = existing.provisioning.owner_rms_ids
+                creator.resume(course_name)
+            else:
+                now = datetime.now()
+                semester = "spring" if now.month <= 6 else "fall"
+                gitlab_course_public_repo = f"{gitlab_course_group}/public-{now.year}-{semester}"
+                gitlab_course_students_group = f"{gitlab_course_group}/students-{now.year}-{semester}"
+                if app.app_config.rms == "sourcecraft":
+                    term = f"{now.year % 100:02d}{semester[0]}"
+                    gitlab_course_public_repo = f"{course_slug}-public-{term}"
+                    gitlab_course_students_group = f"{course_slug}-st-{term}"
+                settings = CourseConfig(
+                    course_name=course_name,
+                    namespace_id=namespace_id or None,
+                    gitlab_course_group=gitlab_course_group,
+                    gitlab_course_public_repo=gitlab_course_public_repo,
+                    gitlab_course_students_group=gitlab_course_students_group,
+                    gitlab_default_branch="main",
+                    registration_secret=generate_token_hex(16),
+                    token=generate_token_hex(24),
+                    show_allscores=True,
                     owner_rms_ids=owner_rms_ids,
-                    namespace_id=namespace_id,
                 )
-                logger.info("Added %d owners to course %s", len(added_owners), course_name)
-
-            except ValueError as e:
-                logger.error("Failed to add owners: %s", str(e))
-                return jsonify(
-                    ErrorResponse(error=f"Failed to add owners: {str(e)}").model_dump()
-                ), HTTPStatus.BAD_REQUEST
-            except Exception as e:
-                logger.error("Failed to add owners: %s", str(e), exc_info=True)
-                return jsonify(
-                    ErrorResponse(error=f"Failed to add owners: {str(e)}").model_dump()
-                ), HTTPStatus.INTERNAL_SERVER_ERROR
+                creator.start(settings, namespace.gitlab_group_id if namespace else None, course_slug)
+                added_owners = owner_rms_ids
+        except CourseCreationConflict as exc:
+            return jsonify(ErrorResponse(error=str(exc)).model_dump()), HTTPStatus.CONFLICT
+        except ValueError as exc:
+            return jsonify(ErrorResponse(error=str(exc)).model_dump()), HTTPStatus.BAD_REQUEST
+        except ProvisioningPaused as exc:
+            return jsonify(ErrorResponse(error=str(exc)).model_dump()), HTTPStatus.INTERNAL_SERVER_ERROR
 
         logger.info(
             "Successfully created course %s (slug=%s) in namespace %s with %d owners",

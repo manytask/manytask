@@ -10,6 +10,7 @@ from flask import json
 
 from manytask.mock_auth import MockAuthApi
 from manytask.models import Course, User, UserOnNamespaceRole
+from manytask.web import course_bp, instance_admin_bp
 from tests.helpers import (
     assert_forbidden_admin_only,
     assert_not_json_rejected,
@@ -31,6 +32,9 @@ from tests.helpers import (
 def app_with_db(engine, session, postgres_container):
     """Create Flask app with real database."""
     app = build_namespace_app(session, postgres_container, apply_migrations=True, auth_api=MockAuthApi())
+
+    app.register_blueprint(instance_admin_bp)
+    app.register_blueprint(course_bp)
 
     session.add(make_user("regular_user", "Regular", "User", "2", 2))
     session.add(make_user("namespace_admin_user", "Namespace", "Admin", "3", 3))
@@ -606,3 +610,76 @@ def test_retry_course_creation_reuses_partial_setup(client_with_db, mock_session
     second = post_json(client_with_db, "/api/admin/courses", payload)
     assert second.status_code == HTTPStatus.CREATED
     assert app.rms_api.namespace_groups[f"{test_namespace['slug']}/retry-course"] == group_id
+
+
+@pytest.mark.parametrize("start_from_form", [True, False])
+def test_resume_course_from_other_entry_point(
+    client_with_db: Any, mock_session_admin: dict[str, Any], session: Any, start_from_form: bool
+) -> None:
+    app = client_with_db.application
+    course_name = "retry-course"
+    form = dict(
+        namespace_id="0",
+        unique_course_name=course_name,
+        course_group=course_name,
+        course_public_repo=f"{course_name}/public",
+        course_students_group=f"{course_name}/students",
+        default_branch="main",
+        registration_secret="example-secret",
+        token="example-token",
+    )
+    api = dict(namespace_id=0, course_name=course_name, slug=course_name)
+    set_session(client_with_db, mock_session_admin)
+    with (
+        patch("manytask.web.validate_csrf"),
+        patch.object(app.rms_api, "configure_course_manytask_token", side_effect=RuntimeError("temporary failure")),
+    ):
+        if start_from_form:
+            response = client_with_db.post("/instance_admin/courses/new", data=form)
+            assert response.status_code == HTTPStatus.FOUND
+        else:
+            response = client_with_db.post("/api/admin/courses", json=api)
+            assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    reserved = session.query(Course).filter_by(name=course_name).one()
+    resource_ids = dict(reserved.provisioning["resources"])
+    token = reserved.token
+    assert set(resource_ids) == {"course group", "public repository", "students group"}
+    with (
+        patch("manytask.web.validate_csrf"),
+        patch.object(app.rms_api, "create_public_repo", side_effect=AssertionError("duplicate repo")),
+    ):
+        if start_from_form:
+            assert client_with_db.post("/api/admin/courses", json=api).status_code == HTTPStatus.CREATED
+        else:
+            assert client_with_db.post(f"/instance_admin/courses/{course_name}/resume").status_code == HTTPStatus.FOUND
+    session.expire_all()
+    saved = session.query(Course).filter_by(name=course_name).one()
+    assert saved.provisioning is None
+    assert saved.token == token
+    assert app.rms_api.projects[saved.gitlab_course_public_repo].ci_variables["MANYTASK_TOKEN"] == token
+
+
+def test_resume_sourcecraft_template_from_web(
+    client_with_db: Any, mock_session_admin: dict[str, Any], session: Any
+) -> None:
+    app = client_with_db.application
+    app.app_config.rms = "sourcecraft"
+    set_session(client_with_db, mock_session_admin)
+    data = {"namespace_id": 0, "course_name": "python", "slug": "python"}
+    with patch.object(app.rms_api, "provision_public_template", side_effect=["repo-id", RuntimeError("unavailable")]):
+        assert client_with_db.post("/api/admin/courses", json=data).status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+
+    reserved = session.query(Course).filter_by(name="python").one()
+    assert reserved.provisioning["provider"] == "sourcecraft"
+    assert reserved.provisioning["resources"] == {"public repository": "repo-id"}
+    identity = reserved.provisioning["operation_id"]
+    public_repo = reserved.gitlab_course_public_repo
+    with (
+        patch("manytask.web.validate_csrf"),
+        patch.object(app.rms_api, "provision_public_template", return_value="repo-id") as resume,
+    ):
+        response = client_with_db.post("/instance_admin/courses/python/resume")
+        assert response.status_code == HTTPStatus.FOUND
+        resume.assert_called_once_with(public_repo, identity, "repo-id")
+    session.expire_all()
+    assert session.query(Course).filter_by(name="python").one().provisioning is None

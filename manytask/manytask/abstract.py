@@ -446,6 +446,10 @@ class RmsApi(ABC):
         """
         ...
 
+    def provision_public_template(self, slug: str, operation_id: str, repository_id: str | None) -> str:
+        """Reserve a public repository or finish configuring the previously reserved template."""
+        raise RmsApiException("The provider does not use public repository templates")
+
     def provisioning_resource_id(self, path: str, *, is_group: bool) -> str | None:
         raise RmsApiException("This provider does not support resumable course creation")
 

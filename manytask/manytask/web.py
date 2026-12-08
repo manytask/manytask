@@ -2,7 +2,6 @@ import logging
 import re
 import secrets
 from http import HTTPStatus
-from uuid import uuid4
 
 import gitlab
 from authlib.integrations.flask_client import OAuth
@@ -31,8 +30,8 @@ from .auth import (
     valid_manytask_session,
     valid_rms_session,
 )
-from .course import Course, CourseConfig, CourseProvisioning, CourseRepository, CourseStatus, get_current_time
-from .course_provisioning import provision_course_step
+from .course import Course, CourseConfig, CourseRepository, CourseStatus, get_current_time
+from .course_provisioning import CourseCreationConflict, CourseCreator, ProvisioningPaused, matching_reservation
 from .database import (
     UNBOUND_INSTANCE_ADMIN_AUTH_ID,
     UNBOUND_INSTANCE_ADMIN_RMS_ID,
@@ -115,34 +114,6 @@ def _resolve_private_course_binding(
     return private_repo
 
 
-def _new_course_provisioning(
-    app: CustomFlask,
-    settings: CourseConfig,
-    parent_group_id: int | None,
-    course_slug: str,
-    private_repo_path: str | None,
-    template_language: str | None,
-) -> CourseProvisioning:
-    namespace = app.rms_api.get_group_path_by_id(parent_group_id) if parent_group_id is not None else None
-    if parent_group_id is not None and not namespace:
-        raise RmsApiException("The selected namespace group could not be verified")
-    group = f"{namespace}/{course_slug}" if namespace else course_slug
-    paths = (settings.gitlab_course_public_repo, settings.gitlab_course_students_group)
-    if (
-        settings.gitlab_course_group != group
-        or paths[0] == paths[1]
-        or any(path.rpartition("/")[0] != group for path in paths)
-        or any(
-            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", slug)
-            for slug in (course_slug, *(path.rsplit("/", 1)[-1] for path in paths))
-        )
-    ):
-        raise RmsApiException("The GitLab project and group paths must belong to the selected namespace and course")
-    if private_repo_path is not None and f"{group}/{private_repo_path}".startswith(f"{paths[1]}/"):
-        raise RmsApiException("The private repository must be separate from the students group")
-    return CourseProvisioning(parent_group_id, course_slug, private_repo_path, template_language, uuid4().hex)
-
-
 def _finish_course_creation(
     app: CustomFlask,
     settings: CourseConfig,
@@ -151,69 +122,27 @@ def _finish_course_creation(
     private_repo_path: str | None,
     template_language: str | None,
 ) -> ResponseReturnValue:
+    creator = CourseCreator(app.storage_api, app.rms_api, app.app_config.rms)
     try:
-        if app.app_config.rms == "gitlab":
-            settings.provisioning = _new_course_provisioning(
-                app, settings, parent_group_id, course_slug, private_repo_path, template_language
-            )
-        else:
-            _provision_course_resources(
-                app, settings, parent_group_id, course_slug, private_repo_path, template_language
-            )
-    except RmsApiException as exc:
+        creator.start(settings, parent_group_id, course_slug, private_repo_path, template_language)
+    except (RmsApiException, CourseCreationConflict) as exc:
         return _render_course_creation(app, str(exc))
-
+    except ProvisioningPaused:
+        return redirect(url_for("instance_admin.resume_course_creation", course_name=settings.course_name, paused="1"))
     except Exception as exc:
         logger.error("Could not start course provisioning (%s)", type(exc).__name__)
         return _render_course_creation(app, "Failed to provision course repositories. Check the RMS settings.")
-
-    if not app.storage_api.create_course(settings):
-        return _render_course_creation(app, "The course or group is already registered.")
-    if settings.provisioning is not None:
-        return _run_course_provisioning(app, settings.course_name)
     return redirect(url_for("course.course_page", course_name=settings.course_name))
 
 
 def _run_course_provisioning(app: CustomFlask, course_name: str) -> ResponseReturnValue:
     try:
-        while (
-            app.storage_api.advance_course_provisioning(
-                course_name, lambda course: provision_course_step(app.rms_api, course)
-            )
-            is not None
-        ):
-            pass
-    except Exception as exc:
-        logger.warning("Course provisioning paused (%s)", type(exc).__name__)
+        CourseCreator(app.storage_api, app.rms_api, app.app_config.rms).resume(course_name)
+    except ProvisioningPaused:
         return redirect(url_for("instance_admin.resume_course_creation", course_name=course_name, paused="1"))
+    except CourseCreationConflict as exc:
+        return str(exc), HTTPStatus.CONFLICT
     return redirect(url_for("course.course_page", course_name=course_name))
-
-
-def _provision_course_resources(
-    app: CustomFlask,
-    settings: CourseConfig,
-    parent_group_id: int | None,
-    course_slug: str,
-    private_repo_path: str | None,
-    template_language: str | None,
-) -> None:
-    rms = app.rms_api
-    course_group = settings.gitlab_course_group
-    public_repo = settings.gitlab_course_public_repo
-    students_group = settings.gitlab_course_students_group
-    course_group_id = rms.create_course_group(parent_group_id, settings.course_name, course_slug)
-    rms.create_public_repo(course_group, public_repo)
-    rms.create_students_group(students_group, parent_group_id=course_group_id)
-    if private_repo_path is not None:
-        rms.create_private_repo(
-            course_group, private_repo_path, public_repo, students_group, settings.course_name, template_language
-        )
-    rms.configure_course_manytask_token(
-        public_repo,
-        students_group,
-        settings.token,
-        f"{course_group}/{private_repo_path}" if private_repo_path is not None else None,
-    )
 
 
 def _manytask_username_is_claimed(app: CustomFlask, username: str) -> bool:
@@ -855,6 +784,8 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
 
         # Both repository fields contain full paths; the RMS receives the private path relative to the course group.
         gitlab_course_group_full_path = "/".join(gitlab_course_public_repo.split("/")[:-1])
+        if app.app_config.rms == "sourcecraft":
+            gitlab_course_group_full_path = gitlab_course_group
         if create_private_repo:
             private_repo_error = _private_repo_form_error(
                 app.app_config.rms,
@@ -872,6 +803,9 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
         private_repo_path = private_repo_full_path.removeprefix(f"{gitlab_course_group_full_path}/")
         conflict = get_course_creation_conflict(app.storage_api, course_name, gitlab_course_group_full_path)
         if conflict is not None:
+            existing = app.storage_api.get_course(course_name)
+            if matching_reservation(existing, namespace_id or None, gitlab_course_group_full_path):
+                return _run_course_provisioning(app, course_name)
             return _render_course_creation(app, conflict)
 
         parent_group_id = namespace.gitlab_group_id if namespace else None
@@ -946,8 +880,6 @@ def resume_course_creation(course_name: str) -> ResponseReturnValue:
             validate_csrf(request.form.get("csrf_token"))
         except ValidationError:
             abort(HTTPStatus.BAD_REQUEST)
-        if app.app_config.rms != "gitlab":
-            return "The current provider cannot resume this GitLab course.", HTTPStatus.CONFLICT
         return _run_course_provisioning(app, course_name)
     return render_template("resume_course_creation.html", course=course, paused=request.args.get("paused") == "1")
 

@@ -73,9 +73,13 @@ class CourseProvisioning:
     template_language: str | None
     operation_id: str
     resources: dict[str, str] = field(default_factory=dict)
+    provider: str = "gitlab"
+    owner_rms_ids: list[str] = field(default_factory=list)
 
     @property
     def next_step(self) -> str:
+        if self.provider == "sourcecraft":
+            return "public template" if "public repository" in self.resources else "public repository"
         stages = ["course group", "public repository", "students group"]
         if self.private_repo_path is not None:
             stages.append("private repository")
@@ -108,6 +112,7 @@ class CourseConfig:
     protected_branches: Optional[list[ProtectedBranchSettings]] = None
     private_repo: CourseRepository | None = None
     provisioning: CourseProvisioning | None = None
+    owner_rms_ids: list[str] = field(default_factory=list)
 
 
 class Course:

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from http import HTTPStatus
 from typing import Any
+from urllib.parse import quote
 
 import grpc
 import httpx
@@ -140,6 +141,7 @@ class SourceCraftApi(RmsApi):
         create_readme: bool = False,
         default_branch: str = "main",
         template_id: int | None = None,
+        description: str | None = None,
     ) -> None:
         payload: dict[str, Any] = {
             "name": repo_slug,
@@ -150,6 +152,8 @@ class SourceCraftApi(RmsApi):
                 "default_branch": default_branch,
             },
         }
+        if description is not None:
+            payload["description"] = description
         if template_id is not None:
             payload["templating_options"] = {
                 "template_id": template_id,
@@ -271,6 +275,36 @@ class SourceCraftApi(RmsApi):
         )
 
         self._update_repo(course_public_repo, {"template_type": "organizational"})
+
+    def provision_public_template(self, slug: str, operation_id: str, repository_id: str | None) -> str:
+        marker = f"Manytask course setup {operation_id}"
+        response = self._get_repo(slug)
+        if response.status_code == HTTPStatus.NOT_FOUND and repository_id is None:
+            self._create_repo(slug, "public", create_readme=True, description=marker)
+            response = self._get_repo(slug)
+        if response.status_code != HTTPStatus.OK:
+            raise RmsApiException("Could not verify the reserved course repository")
+        repo = response.json()
+        identifier = repo.get("id")
+        if (
+            not isinstance(identifier, str)
+            or not identifier
+            or repo.get("slug") != slug
+            or repo.get("organization", {}).get("slug") != self._org_slug
+            or repo.get("visibility") != "public"
+            or repo.get("description") != marker
+        ):
+            raise RmsApiException("This repository does not belong to the reserved course setup")
+        if repository_id is not None:
+            if identifier != repository_id:
+                raise RmsApiException("The reserved repository has been replaced")
+            if repo.get("template_type") != "organizational":
+                response = self._request(
+                    "PATCH", f"repos/id:{quote(identifier, safe='')}", json={"template_type": "organizational"}
+                )
+                if response.status_code != HTTPStatus.OK or response.json().get("template_type") != "organizational":
+                    raise RmsApiException("Could not confirm organizational template settings")
+        return identifier
 
     def create_private_repo(
         self,

@@ -208,7 +208,10 @@ def build_namespace_app(session, postgres_container, *, apply_migrations, auth_a
     """
     Create a Flask app wired to a real DB
     """
+    from types import SimpleNamespace
+
     app = make_flask_app(root_bp, namespace_bp)
+    app.app_config = SimpleNamespace(rms="gitlab")
 
     def session_factory():
         return session

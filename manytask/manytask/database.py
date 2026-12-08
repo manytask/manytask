@@ -677,6 +677,11 @@ class DataBaseApi(StorageApi):
             )
             session.add(course)
             try:
+                if settings_config.owner_rms_ids:
+                    session.flush()
+                    self._assign_course_owners(
+                        session, course.id, settings_config.owner_rms_ids, course.namespace_id or 0
+                    )
                 session.commit()
             except IntegrityError as exc:
                 if isinstance(exc.orig, UniqueViolation):
@@ -2580,71 +2585,70 @@ class DataBaseApi(StorageApi):
                 )
                 raise ValueError(f"Course {course_id} does not belong to namespace {namespace_id}")
 
-            added_owners = []
+            owners = self._assign_course_owners(session, course_id, owner_rms_ids, namespace_id)
+            session.commit()
+            return owners
 
-            for rms_id in owner_rms_ids:
+    def _assign_course_owners(
+        self, session: Session, course_id: int, owner_rms_ids: list[str], namespace_id: int
+    ) -> list[str]:
+        added_owners = []
+
+        for rms_id in owner_rms_ids:
+            try:
+                user = self._get(session, models.User, rms_id=rms_id)
+
                 try:
-                    user = self._get(session, models.User, rms_id=rms_id)
+                    user_on_namespace = self._get(
+                        session,
+                        models.UserOnNamespace,
+                        user_id=user.id,
+                        namespace_id=namespace_id,
+                    )
 
-                    try:
-                        user_on_namespace = self._get(
-                            session,
-                            models.UserOnNamespace,
-                            user_id=user.id,
-                            namespace_id=namespace_id,
-                        )
-
-                        if user_on_namespace.role != models.UserOnNamespaceRole.NAMESPACE_ADMIN:
-                            logger.error(
-                                "User %s (rms_id=%s) has role %s in namespace_id=%s, not namespace_admin",
-                                user.username,
-                                rms_id,
-                                user_on_namespace.role.value,
-                                namespace_id,
-                            )
-                            raise ValueError(
-                                f"User with rms_id={rms_id} must have namespace_admin role in namespace {namespace_id}"
-                            )
-                    except NoResultFound:
+                    if user_on_namespace.role != models.UserOnNamespaceRole.NAMESPACE_ADMIN:
                         logger.error(
-                            "User %s (rms_id=%s) is not in namespace_id=%s",
+                            "User %s (rms_id=%s) has role %s in namespace_id=%s, not namespace_admin",
                             user.username,
                             rms_id,
+                            user_on_namespace.role.value,
                             namespace_id,
                         )
-                        raise ValueError(f"User with rms_id={rms_id} is not in namespace {namespace_id}")
-
-                    self._update_or_create(
-                        session,
-                        models.UserOnCourse,
-                        defaults={"is_course_admin": True},
-                        user_id=user.id,
-                        course_id=course_id,
-                    )
-
-                    logger.info(
-                        "Added user %s (rms_id=%s, id=%s) as owner of course_id=%s",
+                        raise ValueError(
+                            f"User with rms_id={rms_id} must have namespace_admin role in namespace {namespace_id}"
+                        )
+                except NoResultFound:
+                    logger.error(
+                        "User %s (rms_id=%s) is not in namespace_id=%s",
                         user.username,
                         rms_id,
-                        user.id,
-                        course_id,
+                        namespace_id,
                     )
+                    raise ValueError(f"User with rms_id={rms_id} is not in namespace {namespace_id}")
 
-                    added_owners.append(rms_id)
+                self._update_or_create(
+                    session,
+                    models.UserOnCourse,
+                    defaults={"is_course_admin": True},
+                    user_id=user.id,
+                    course_id=course_id,
+                )
 
-                except NoResultFound:
-                    logger.error("User with rms_id=%s not found in database", rms_id)
-                    raise ValueError(f"User with rms_id={rms_id} not found")
+                logger.info(
+                    "Added user %s (rms_id=%s, id=%s) as owner of course_id=%s",
+                    user.username,
+                    rms_id,
+                    user.id,
+                    course_id,
+                )
 
-            session.commit()
+                added_owners.append(rms_id)
 
-            logger.info(
-                "Successfully added %d owners to course_id=%s",
-                len(added_owners),
-                course_id,
-            )
+            except NoResultFound:
+                logger.error("User with rms_id=%s not found in database", rms_id)
+                raise ValueError(f"User with rms_id={rms_id} not found")
 
-            return added_owners
+        return added_owners
 
     def get_course_id_by_name(self, course_name: str) -> int | None:
         """Get course database ID by course name.

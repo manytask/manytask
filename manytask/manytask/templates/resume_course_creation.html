@@ -6,7 +6,7 @@
 <div class="container mt-4">
     <h2>Course provisioning for {{ course.course_name }}</h2>
     {% if paused %}
-    <div class="alert alert-warning">Provisioning paused. Check the GitLab resources and try again.</div>
+    <div class="alert alert-warning">Provisioning paused. Check the repository settings and try again.</div>
     {% endif %}
     <p>Remaining operation: {{ course.provisioning.next_step }}</p>
     <form method="post" action="{{ url_for('instance_admin.resume_course_creation', course_name=course.course_name) }}">
