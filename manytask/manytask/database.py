@@ -17,7 +17,16 @@ from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
 
 from . import models
-from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, SubmissionReport, TaskScore
+from .abstract import (
+    CourseAccessUser,
+    ReportKeyConflict,
+    StorageApi,
+    StoredUser,
+    StudentCourseScores,
+    SubmissionReceipt,
+    SubmissionReport,
+    TaskScore,
+)
 from .config import (
     ManytaskConfig,
     ManytaskDeadlinesConfig,
@@ -633,6 +642,53 @@ class DataBaseApi(StorageApi):
         grade.last_submit_date = datetime.now(timezone.utc)
         return new_score
 
+    def _refresh_report_grade(self, session: Session, course: models.Course, enrollment: UserOnCourse) -> None:
+        session.flush()
+        task_scores = session.execute(
+            select(Task.name, Grade.score, Grade.is_solved)
+            .join(Grade, Grade.task_id == Task.id)
+            .where(Grade.user_on_course_id == enrollment.id)
+        ).all()
+        scores = {name: score for name, score, _ in task_scores}
+        solved = {name: done for name, _, done in task_scores}
+        active_tasks = self._get_all_tasks(session, course.name, enabled=True, started=True)
+        max_score = 0
+        large_count = 0
+        for task in active_tasks:
+            if not task.is_bonus:
+                max_score += task.score
+            if task.is_large and solved.get(task.name):
+                large_count += 1
+        total = sum(scores.values())
+        inputs = dict(
+            scores=scores,
+            solved=solved,
+            total_score=total,
+            percent=calculate_percent(total, max_score),
+            large_count=large_count,
+        )
+        enrollment.final_grade = calculate_effective_grade(
+            course.status, self._build_grades_config(course), inputs, enrollment.final_grade
+        )
+
+    @staticmethod
+    def _previous_receipt(
+        session: Session, enrollment_id: int, task_id: int, report: SubmissionReport
+    ) -> SubmissionReceipt | None:
+        if report.delivery_key is None:
+            return None
+        previous = session.scalar(
+            select(models.Submission).filter_by(
+                user_on_course_id=enrollment_id, task_id=task_id, delivery_key=report.delivery_key
+            )
+        )
+        if previous is None:
+            return None
+        if previous.fingerprint != report.fingerprint:
+            raise ReportKeyConflict("This report ID already identifies a different report")
+        assert previous.receipt_score is not None
+        return SubmissionReceipt(previous.receipt_score, previous.submit_time.astimezone(report.submit_time.tzinfo))
+
     def store_submission(
         self,
         course_name: str,
@@ -640,7 +696,7 @@ class DataBaseApi(StorageApi):
         task_name: str,
         submission: SubmissionReport,
         update_fn: Callable[..., Any] | None = None,
-    ) -> int:
+    ) -> SubmissionReceipt:
         """Keep every attempt; only OK can update Grade, in the same transaction.
 
         Membership must already exist. Task lookup is scoped to that course.
@@ -650,11 +706,15 @@ class DataBaseApi(StorageApi):
                 course = self._get(session, models.Course, name=course_name)
                 user_on_course = self._get_user_on_course(session, username, course, for_update=True)
                 task = self._get_task_by_name_and_course_id(session, task_name, course.id)
+                previous = self._previous_receipt(session, user_on_course.id, task.id, submission)
+                if previous is not None:
+                    return previous
                 if submission.verdict is SubmissionVerdict.OK:
                     if update_fn is None:
                         raise ValueError("OK submissions require a score update function")
                     grade = self._get_or_create_sfu_grade(session, user_on_course.id, task.id)
                     final_score = self._update_grade(grade, task, update_fn)
+                    self._refresh_report_grade(session, course, user_on_course)
                 else:
                     previous_grade = (
                         session.query(models.Grade)
@@ -670,6 +730,9 @@ class DataBaseApi(StorageApi):
                         score=submission.score,
                         applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
                         submit_time=submission.submit_time,
+                        delivery_key=submission.delivery_key,
+                        fingerprint=submission.fingerprint,
+                        receipt_score=final_score,
                     )
                 )
                 session.commit()
@@ -680,7 +743,7 @@ class DataBaseApi(StorageApi):
                     task_name,
                     submission.verdict,
                 )
-                return final_score
+                return SubmissionReceipt(final_score, submission.submit_time)
             except Exception:
                 session.rollback()
                 raise
@@ -2045,7 +2108,7 @@ class DataBaseApi(StorageApi):
             query = query.filter(models.Task.is_bonus == is_bonus)
 
         if started is not None:
-            now = self.get_now_with_timezone(course_name)
+            now = datetime.now(tz=ZoneInfo(course.timezone))
             if started:
                 query = query.filter(now >= models.Deadline.start)
             else:

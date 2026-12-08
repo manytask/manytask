@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from fakeredis.aioredis import FakeRedis
@@ -62,6 +63,7 @@ async def test_admin_score_is_reported_and_marked(store: ProcessedCommentStore) 
     call = manytask.reported[0]
     assert call["username"] == "student"
     assert call["task"] == "task-1"
+    assert call["report_id"] == str(uuid5(NAMESPACE_URL, "g/p!7/notes/10"))
     assert call["score"] == 350
     assert call["allow_reduction"] is True
     assert call["check_deadline"] is False

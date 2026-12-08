@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 from typing import IO, Any, Optional, Self
 
 import requests
@@ -72,6 +73,7 @@ class ManytaskPlugin(PluginABC):
         # Do not expose token in logs.
         data = {
             "token": args.report_token,
+            "report_id": str(uuid4()),
             "task": args.task_name,
             identifier_field: identifier,
             "score": args.score,

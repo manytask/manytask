@@ -83,6 +83,7 @@ class ManytaskClient:
         username: str,
         task: str,
         score: int,
+        report_id: str | None = None,
         allow_reduction: bool = True,
         check_deadline: bool = False,
     ) -> int:
@@ -99,6 +100,7 @@ class ManytaskClient:
             score,
             allow_reduction,
             check_deadline,
+            report_id,
         )
 
     async def _report_score_once(
@@ -110,6 +112,7 @@ class ManytaskClient:
         score: int,
         allow_reduction: bool,
         check_deadline: bool,
+        report_id: str | None,
     ) -> int:
         logger.info("Reporting score course={} user={} task={} score={}", course_name, username, task, score)
         form = {
@@ -119,6 +122,8 @@ class ManytaskClient:
             "allow_reduction": "True" if allow_reduction else "False",
             "check_deadline": "True" if check_deadline else "False",
         }
+        if report_id is not None:
+            form["report_id"] = report_id
         try:
             response = await self._client.post(
                 f"/api/{course_name}/report",

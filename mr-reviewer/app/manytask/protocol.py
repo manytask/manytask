@@ -16,6 +16,7 @@ class ManytaskReporter(Protocol):
         username: str,
         task: str,
         score: int,
+        report_id: str | None = None,
         allow_reduction: bool = ...,
         check_deadline: bool = ...,
     ) -> bool | int: ...

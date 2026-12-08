@@ -73,6 +73,18 @@ class SubmissionReport:
     submit_time: datetime
     verdict: SubmissionVerdict = SubmissionVerdict.OK
     score: int | None = None
+    delivery_key: str | None = None
+    fingerprint: str | None = None
+
+
+@dataclass(frozen=True)
+class SubmissionReceipt:
+    score: int
+    submit_time: datetime
+
+
+class ReportKeyConflict(ValueError):
+    """The same delivery key has already been used with a different report."""
 
 
 @dataclass
@@ -200,7 +212,7 @@ class StorageApi(ABC):
         task_name: str,
         submission: SubmissionReport,
         update_fn: Callable[..., Any] | None = None,
-    ) -> int:
+    ) -> SubmissionReceipt:
         """Append a report for an enrolled user, atomically updating the score only for OK.
 
         Return the resulting task score; OK reports require an update function.

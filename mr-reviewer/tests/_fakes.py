@@ -85,6 +85,7 @@ class FakeManytaskClient:
         username: str,
         task: str,
         score: int,
+        report_id: str | None = None,
         allow_reduction: bool = True,
         check_deadline: bool = False,
     ) -> int:
@@ -97,6 +98,7 @@ class FakeManytaskClient:
                 "username": username,
                 "task": task,
                 "score": score,
+                "report_id": report_id,
                 "allow_reduction": allow_reduction,
                 "check_deadline": check_deadline,
             }

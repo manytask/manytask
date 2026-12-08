@@ -938,7 +938,12 @@ def submission_app(db_api_with_initialized_first_course: DataBaseApi, session: S
 
 
 def _post_submission(
-    app: Any, *, verdict: str | None = "OK", score: str | None = None, task_name: str = "task_0_0"
+    app: Any,
+    *,
+    verdict: str | None = "OK",
+    score: str | None = None,
+    task_name: str = "task_0_0",
+    report_id: str | None = None,
 ) -> Response:
     course = app.storage_api.get_course(FIRST_COURSE_NAME)
     data = {
@@ -947,6 +952,8 @@ def _post_submission(
         "check_deadline": "False",
         "submit_time": "2026-11-15 10:20:30+0530",
     }
+    if report_id is not None:
+        data["report_id"] = report_id
     if verdict is not None:
         data["verdict"] = verdict
     if score is not None:
@@ -956,6 +963,49 @@ def _post_submission(
         data=data,
         headers={"Authorization": f"Bearer {course.token}"},
     )
+
+
+def test_replayed_report_returns_original_receipt(submission_app: Any, session: Session) -> None:
+    key = "d1f2447a-e2d3-40e5-b441-81413bda2493"
+    first = _post_submission(submission_app, score="31", report_id=key)
+    assert first.status_code == HTTPStatus.OK
+    assert _post_submission(submission_app, score="90").status_code == HTTPStatus.OK
+    assert _post_submission(submission_app, score="31", report_id=key).json == first.json
+    assert _post_submission(submission_app, score="10", report_id=key).status_code == HTTPStatus.CONFLICT
+    assert [r.score for r in session.query(Submission).order_by(Submission.id)] == [31, 90]
+
+
+@pytest.mark.parametrize(("solved", "expected"), [(True, 5), (False, 2)])
+def test_report_grade_counts_persisted_large_task_completion(
+    submission_app: Any, session: Session, solved: bool, expected: int
+) -> None:
+    db = submission_app.storage_api
+    task = session.query(Task).filter_by(name="task_0_0").one()
+    task.is_large = True
+    task.min_score = 10000
+    session.commit()
+    db._sync_grades_config(
+        FIRST_COURSE_NAME,
+        ManytaskFinalGradeConfig(grades={5: [{Path("large_count"): 1}], 2: [{Path("total_score"): 0}]}),
+    )
+    db.store_score(FIRST_COURSE_NAME, TEST_USERNAME, task.name, lambda *_: 30, is_solved=solved)
+    assert _post_submission(submission_app, score="31").status_code == HTTPStatus.OK
+    session.expire_all()
+    assert (
+        session.query(UserOnCourse)
+        .filter_by(user_id=session.query(User).filter_by(username=TEST_USERNAME).one().id)
+        .one()
+        .final_grade
+        == expected
+    )
+
+
+def test_final_grade_failure_rolls_back_report(submission_app: Any, session: Session) -> None:
+    with patch("manytask.database.calculate_effective_grade", side_effect=RuntimeError("grade calculation")):
+        with pytest.raises(RuntimeError, match="grade calculation"):
+            _post_submission(submission_app, score="31")
+    assert session.query(Submission).count() == 0
+    assert session.query(Grade).count() == 0
 
 
 def test_report_keeps_every_attempt_and_default_verdict(submission_app: Any, session: Session) -> None:
@@ -1087,10 +1137,13 @@ def test_submission_migration_preserves_existing_grades(submission_app: Any, ses
     submission_app.storage_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: old_score)
     migration = import_module("manytask.migrations.versions.e4f5a6b7c8d9_add_submission_history")
     with Operations.context(MigrationContext.configure(session.connection())):
+        receipts = import_module("manytask.migrations.versions.91d20c1efa42_submission_receipts")
+        receipts.downgrade()
         migration.downgrade()
         assert not inspect(session.connection()).has_table("submissions")
         assert session.query(Grade).one().score == old_score
         migration.upgrade()
+        receipts.upgrade()
         assert inspect(session.connection()).has_table("submissions")
         assert session.query(Submission).count() == 0
         assert session.query(Grade).one().score == old_score

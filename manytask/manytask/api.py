@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import json
+from uuid import UUID
 import logging
 import secrets
 from datetime import datetime, timedelta
@@ -14,7 +17,7 @@ from enum import Enum
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
-from manytask.abstract import RmsApiException, StorageApi, StoredUser, SubmissionReport
+from manytask.abstract import RmsApiException, StorageApi, StoredUser, ReportKeyConflict, SubmissionReport
 from manytask.database import NamespaceNotEmptyError, TaskDisabledError
 
 from .abstract import RmsApi, RmsUser
@@ -507,6 +510,19 @@ def _process_score(form_data: dict[str, Any], task_score: int) -> int | None:
         abort(HTTPStatus.BAD_REQUEST, f"Cannot parse `score` <{sanitize_log_data(score_str)}> to a number")
 
 
+def _report_identity() -> tuple[str | None, str | None]:
+    raw_key = request.form.get("report_id")
+    if raw_key is None:
+        return None, None
+    try:
+        key = str(UUID(raw_key))
+    except ValueError:
+        abort(HTTPStatus.BAD_REQUEST, "report_id must be a UUID")
+    fields = ("verdict", "score", "submit_time", "check_deadline", "allow_reduction")
+    payload = json.dumps([request.form.get(field) for field in fields]).encode()
+    return key, hashlib.sha256(payload).hexdigest()
+
+
 @bp.post("/report")
 @requires_token
 @requires_ready
@@ -559,14 +575,7 @@ def report_score(course_name: str) -> ResponseReturnValue:
         check_deadline,
     )
 
-    result: dict[str, Any] = {
-        "user_id": rms_user.id,
-        "username": manytask_username,
-        "task": task.name,
-        "verdict": verdict.value,
-        "commit_time": submit_time.isoformat(sep=" "),
-        "submit_time": submit_time.isoformat(sep=" "),
-    }
+    key, fingerprint = _report_identity()
     reported_score = None
     update_function = None
     if verdict is SubmissionVerdict.OK:
@@ -585,33 +594,34 @@ def report_score(course_name: str) -> ResponseReturnValue:
             allow_reduction=allow_reduction,
         )
     try:
-        final_score = app.storage_api.store_submission(
+        receipt = app.storage_api.store_submission(
             course.course_name,
             manytask_username,
             task.name,
-            SubmissionReport(submit_time=submit_time, verdict=verdict, score=reported_score),
+            SubmissionReport(
+                submit_time=submit_time,
+                verdict=verdict,
+                score=reported_score,
+                delivery_key=key,
+                fingerprint=fingerprint,
+            ),
             update_function,
         )
     except NoResultFound:
         return _student_not_enrolled_response()
 
-    result["score"] = final_score
-    if verdict is not SubmissionVerdict.OK:
-        return result, HTTPStatus.OK
+    except ReportKeyConflict as exc:
+        abort(HTTPStatus.CONFLICT, str(exc))
 
-    logger.info("Stored final_score=%s for user=%s, task=%s", final_score, manytask_username, task.name)
-
-    # Recalculate and save student's final grade after score update
-    try:
-        student_data = get_database_table_data(app, course, include_admin_data=True, username=manytask_username)[
-            "students"
-        ][0]
-        app.storage_api.calculate_and_save_grade(course.course_name, manytask_username, student_data)
-        logger.info("Recalculated and saved grade for user=%s after score update", manytask_username)
-    except Exception as e:
-        logger.error("Failed to recalculate grade for user=%s: %s", manytask_username, str(e))
-        # Don't fail the request if grade calculation fails
-
+    result: dict[str, Any] = {
+        "user_id": rms_user.id,
+        "username": manytask_username,
+        "task": task.name,
+        "verdict": verdict.value,
+        "score": receipt.score,
+        "commit_time": receipt.submit_time.isoformat(sep=" "),
+        "submit_time": receipt.submit_time.isoformat(sep=" "),
+    }
     return result, HTTPStatus.OK
 
 

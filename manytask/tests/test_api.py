@@ -11,7 +11,14 @@ from flask import json, url_for
 from pytest import approx
 from werkzeug.exceptions import HTTPException
 
-from manytask.abstract import CourseAccessUser, RmsUser, StudentCourseScores, SubmissionReport, TaskScore
+from manytask.abstract import (
+    CourseAccessUser,
+    RmsUser,
+    StudentCourseScores,
+    SubmissionReceipt,
+    SubmissionReport,
+    TaskScore,
+)
 from manytask.api import _parse_flags, _process_score, _update_score, _validate_and_extract_params
 from manytask.api import bp as api_bp
 from manytask.config import ManytaskConfig, ManytaskDeadlinesType, ManytaskGroupConfig, ManytaskTaskConfig
@@ -123,14 +130,14 @@ def mock_storage_api(mock_course, mock_task, mock_group):  # noqa: C901
             task_name: str,
             submission: SubmissionReport,
             update_fn: Callable[..., Any] | None = None,
-        ) -> int:
+        ) -> SubmissionReceipt:
             if submission.verdict == "OK":
                 assert update_fn is not None
                 score = self.store_score(course_name, username, task_name, update_fn)
             else:
                 score = self.scores.get(f"{username}_{task_name}", 0)
             self.submissions.append(submission)
-            return score
+            return SubmissionReceipt(score, submission.submit_time)
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -1856,39 +1863,3 @@ def test_assign_program_manager_allowed_for_namespace_admin(app, authenticated_c
     assert response.status_code == HTTPStatus.CREATED
     assert added == [(1, TEST_USERNAME, "program_manager")]
     assert json.loads(response.data)["role"] == "program_manager"
-
-
-@pytest.mark.parametrize("solved_tasks, expected_large_count", [({"vm"}, 1), (set(), 0)])
-def test_report_score_counts_large_task_marked_solved(app, solved_tasks, expected_large_count):
-    """A large task marked is_solved counts even if min_score was raised above the student's score."""
-    rms_user = app.rms_api.register_new_user(TEST_USERNAME, TEST_FIRST_NAME, TEST_LAST_NAME, TEST_EMAIL, TEST_PASSWORD)
-    storage = app.storage_api
-    storage.stored_user.rms_id = rms_user.id
-
-    storage.groups_override = [
-        ManytaskGroupConfig(
-            group="hw",
-            start=datetime.now() - timedelta(days=10),
-            end=datetime.now() + timedelta(days=10),
-            tasks=[ManytaskTaskConfig(task="vm", score=450, is_large=True, min_score=10000)],
-        )
-    ]
-    storage.get_all_scores_with_names = lambda _course_name, **_kwargs: {
-        TEST_USERNAME: StudentCourseScores(
-            username=TEST_USERNAME,
-            first_name=TEST_FIRST_NAME,
-            last_name=TEST_LAST_NAME,
-            task_scores={"vm": TaskScore(330, "vm" in solved_tasks)},
-        )
-    }
-    rows = []
-    storage.calculate_and_save_grade = lambda _course_name, _username, row: rows.append(row)
-
-    data = {"task": TEST_TASK_NAME, "user_id": rms_user.id, "score": "90", "check_deadline": "False"}
-    headers = {"Authorization": f"Bearer {os.environ['MANYTASK_COURSE_TOKEN']}"}
-    with app.test_request_context():
-        response = app.test_client().post(f"/api/{TEST_COURSE_NAME}/report", data=data, headers=headers)
-
-    assert response.status_code == HTTPStatus.OK
-    assert len(rows) == 1
-    assert rows[0]["large_count"] == expected_large_count

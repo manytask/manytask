@@ -402,10 +402,16 @@ class Submission(Base):
     # Reported points before deadline penalties; unavailable for non-OK reports.
     score: Mapped[Optional[int]]
     applied_score: Mapped[Optional[int]]
+    delivery_key: Mapped[Optional[str]]
+    fingerprint: Mapped[Optional[str]]
+    receipt_score: Mapped[Optional[int]]
     submit_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (Index("ix_submissions_user_task_time", "user_on_course_id", "task_id", "submit_time"),)
+    __table_args__ = (
+        Index("ix_submissions_user_task_time", "user_on_course_id", "task_id", "submit_time"),
+        UniqueConstraint("user_on_course_id", "task_id", "delivery_key", name="uq_submission_delivery"),
+    )
 
     user_on_course: Mapped["UserOnCourse"] = relationship(back_populates="submissions")
     task: Mapped["Task"] = relationship(back_populates="submissions")

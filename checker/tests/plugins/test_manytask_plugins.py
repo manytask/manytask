@@ -251,7 +251,10 @@ class TestManytaskPlugin:
         args_dict[identifier_field] = identifier
         result_score = 1.0
         expected_files = {"files": "good"}
+        report_id = "a1413811-4d59-4699-907b-7ecb51da4552"
+        mocker.patch("checker.plugins.manytask.uuid4", return_value=report_id)
         expected_data = {
+            "report_id": report_id,
             "token": self.REPORT_TOKEN,
             "task": self.TEST_TASK_NAME,
             identifier_field: identifier,

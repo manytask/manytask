@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from uuid import NAMESPACE_URL, uuid5
 
 from loguru import logger
 
@@ -90,13 +91,12 @@ class ScoreProcessor:
                 await self._processed.mark_processed(ctx.course_name, mr_id, comment_id)
                 continue
 
-            # If the per-MR timeout fires between a successful report and the
-            # mark_processed below, the next cycle re-reports the same score.
-            # report_score uses allow_reduction=True, so a duplicate is idempotent
-            # (same score, never reduced) — at-least-once is acceptable here.
+            # Reuse the delivery key across worker restarts and HTTP retries.
+            identity = f"{mr.project_path_with_namespace}!{mr.mr_iid}/notes/{comment.id}"
             try:
                 final = await self._manytask.report_score(
                     ctx.course_name,
+                    report_id=str(uuid5(NAMESPACE_URL, identity)),
                     token=ctx.course_token,
                     username=mr.author_username,
                     task=task_name,

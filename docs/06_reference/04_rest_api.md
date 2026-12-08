@@ -21,5 +21,7 @@ The `/report` form accepts `OK` and `FAIL` verdicts. An omitted verdict defaults
 An `OK` report without a score uses the task maximum. A `FAIL` report keeps the existing
 score and grade and returns the existing task score, or zero when no score exists.
 
+An optional form field `report_id` (UUID) makes delivery retryable for the same course enrollment and task. Reuse it with the original report fields to receive the original score and time. A different payload under the same key returns HTTP 409. Without a key, each accepted call records a separate attempt.
+
 Accepted reports are stored with their verdict and submission and receipt times.
 Successful reports save the task score together with the history row. Reports require an existing enrollment.

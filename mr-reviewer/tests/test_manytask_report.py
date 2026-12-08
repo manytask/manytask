@@ -35,6 +35,7 @@ class TestReportSuccess:
             username="stud",
             task="task-1",
             score=350,
+            report_id="b7e5d862-6469-41e5-b683-50e74f17dcb4",
         )
 
         assert final == 350
@@ -42,6 +43,7 @@ class TestReportSuccess:
         request = route.calls.last.request
         assert request.headers["authorization"] == "Bearer course-tok"
         body = request.content.decode()
+        assert "report_id=b7e5d862-6469-41e5-b683-50e74f17dcb4" in body
         assert "username=stud" in body
         assert "task=task-1" in body
         assert "score=350" in body
