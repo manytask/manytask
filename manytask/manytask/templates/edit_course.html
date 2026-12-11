@@ -158,6 +158,8 @@
         </div>
     </form>
 
+    {% if ci_repo_host %}{% include "course_ci_settings.html" %}{% endif %}
+
     <div class="action-group mt-4">
         <h4>Course Access</h4>
 
