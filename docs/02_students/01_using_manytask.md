@@ -42,7 +42,7 @@ Although it is possible to submit simple tasks using GitLab web-interface, it wi
 
 #### Create and export your public key to GitLab
 
-First of all, you will need to interact with gitlab from your local environment. To identify yourself gitlab will rely on having your public key. In fact, when you log into GitLab for the first time, you will be greeted with a message that you should add ssh key. To generate and add the key, you can follow instructions from this [GitLab tutorial](https://docs.gitlab.com/ce/user/ssh.html).
+First of all, you will need to interact with gitlab from your local environment. To identify yourself gitlab will rely on having your public key. In fact, when you log into GitLab for the first time, you will be greeted with a message that you should add ssh key. To generate and add the key, you can follow instructions from this [GitLab tutorial](https://docs.gitlab.com/user/ssh/).
 
 #### Install git
 
