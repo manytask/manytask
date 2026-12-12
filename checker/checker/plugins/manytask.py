@@ -11,6 +11,7 @@ import urllib3
 from pydantic import AnyUrl, ConfigDict, field_validator, model_validator
 
 from checker.exceptions import PluginExecutionFailed
+from checker.verdict import SubmissionVerdict
 
 from .base import PluginABC, PluginOutput
 
@@ -33,6 +34,7 @@ class ManytaskPlugin(PluginABC):
         username: str | None = None
         user_id: str | None = None
         task_name: str
+        verdict: SubmissionVerdict = SubmissionVerdict.OK
         score: int | float | None  # TODO: validate score is in [0, 1] (bonus score is higher than 1)
         report_url: AnyUrl
         report_token: str
@@ -69,12 +71,15 @@ class ManytaskPlugin(PluginABC):
             else ("user_id", args.user_id)
         )
 
-        # Do not expose token in logs.
+        # Older servers ignore verdict: a missing score awards full points and a
+        # numeric score updates the grade. They reject this marker before writing.
+        score = args.score if args.verdict is SubmissionVerdict.OK else "unavailable"
         data = {
             "token": args.report_token,
             "task": args.task_name,
+            "verdict": args.verdict.value,
             identifier_field: identifier,
-            "score": args.score,
+            "score": score,
             "check_deadline": args.check_deadline,
             "allow_reduction": args.allow_reduction,
             "submit_time": send_time_formatted,
@@ -93,7 +98,7 @@ class ManytaskPlugin(PluginABC):
             result = response.json()
             output.append(
                 f"Report for task '{args.task_name}' for user '{identifier}', "
-                f"requested score: {args.score}, result score: {result['score']}"
+                f"verdict: {args.verdict}, requested score: {score}, result score: {result['score']}"
             )
             return PluginOutput(output="\n".join(output))
         except (json.JSONDecodeError, KeyError):

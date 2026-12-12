@@ -154,6 +154,7 @@ class CheckerTestingConfig(CustomBaseModel):
     global_pipeline: list[PipelineStageConfig] = Field(default_factory=list)
     tasks_pipeline: list[PipelineStageConfig] = Field(default_factory=list)
     report_pipeline: list[PipelineStageConfig] = Field(default_factory=list)
+    report_after_failure: bool = False
 
 
 class CheckerConfig(CustomBaseModel, YamlLoaderMixin["CheckerConfig"]):

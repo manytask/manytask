@@ -254,6 +254,7 @@ class TestManytaskPlugin:
         expected_data = {
             "token": self.REPORT_TOKEN,
             "task": self.TEST_TASK_NAME,
+            "verdict": "OK",
             identifier_field: identifier,
             "score": self.TEST_SCORE,
             "check_deadline": self.TEST_CHECK_DEADLINE,
@@ -269,7 +270,7 @@ class TestManytaskPlugin:
 
         assert result.output == (
             f"Report for task '{self.TEST_TASK_NAME}' for user '{identifier}', "
-            f"requested score: {self.TEST_SCORE}, result score: {result_score}"
+            f"verdict: OK, requested score: {self.TEST_SCORE}, result score: {result_score}"
         )
 
         ManytaskPlugin._post_with_retries.assert_called_once_with(self.REPORT_URL, expected_data, expected_files)  # type: ignore[attr-defined]
@@ -287,6 +288,30 @@ class TestManytaskPlugin:
         assert sent_data["score"] == -42
         assert isinstance(sent_data["score"], int)
         assert sent_data["allow_reduction"] is True
+
+    @pytest.mark.parametrize("configured_score", [None, 0.0, 100])
+    def test_plugin_reports_failed_verdict(
+        self, mocker: MockFixture, configured_score: int | float | None
+    ) -> None:
+        args_dict = self.get_default_args_dict()
+        args_dict.update(
+            {"verdict": "FAIL", "score": configured_score, "allow_reduction": True}
+        )
+        post = mocker.patch.object(ManytaskPlugin, "_post_with_retries")
+        post.return_value.json.return_value = {"score": 80, "verdict": "FAIL"}
+
+        result = ManytaskPlugin().run(args_dict)
+
+        assert post.call_args.args[1]["verdict"] == "FAIL"
+        assert post.call_args.args[1]["score"] == "unavailable"
+        assert "verdict: FAIL" in result.output
+
+    def test_report_rejects_unknown_verdict(self) -> None:
+        args = self.get_default_args_dict()
+        args["verdict"] = "UNKNOWN"
+
+        with pytest.raises(ValidationError, match="verdict"):
+            ManytaskPlugin.Args(**args)
 
     def test_verbose(self, mocker: MockFixture) -> None:
         args_dict = self.get_default_full_args_dict()
