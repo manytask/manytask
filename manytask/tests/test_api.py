@@ -11,7 +11,7 @@ from flask import json, url_for
 from pytest import approx
 from werkzeug.exceptions import HTTPException
 
-from manytask.abstract import CourseAccessUser, RmsUser, StudentCourseScores, TaskScore
+from manytask.abstract import CourseAccessUser, RmsUser, StudentCourseScores, SubmissionReport, TaskScore
 from manytask.api import _parse_flags, _process_score, _update_score, _validate_and_extract_params
 from manytask.api import bp as api_bp
 from manytask.config import ManytaskConfig, ManytaskDeadlinesType, ManytaskGroupConfig, ManytaskTaskConfig
@@ -106,6 +106,7 @@ def mock_storage_api(mock_course, mock_task, mock_group):  # noqa: C901
             self.scores = {}
             self.solved = {}
             self.non_admin_users: set[str] = set()
+            self.submissions: list[SubmissionReport] = []
 
         def store_score(self, _course_name, username, task_name, update_fn, *, is_solved=None):
             old_score = self.scores.get(f"{username}_{task_name}", 0)
@@ -114,6 +115,22 @@ def mock_storage_api(mock_course, mock_task, mock_group):  # noqa: C901
             if is_solved is not None:
                 self.solved[f"{username}_{task_name}"] = is_solved
             return new_score
+
+        def store_submission(
+            self,
+            course_name: str,
+            username: str,
+            task_name: str,
+            submission: SubmissionReport,
+            update_fn: Callable[..., Any] | None = None,
+        ) -> int:
+            if submission.verdict == "OK":
+                assert update_fn is not None
+                score = self.store_score(course_name, username, task_name, update_fn)
+            else:
+                score = self.scores.get(f"{username}_{task_name}", 0)
+            self.submissions.append(submission)
+            return score
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -503,10 +520,15 @@ def test_report_score_success(app: Any, caplog: pytest.LogCaptureFixture, verdic
         assert data["verdict"] == "OK"
         assert app.storage_api.scores[f"{TEST_USERNAME}_{TEST_TASK_NAME}"] == expected_data["score"]
         assert "verdict=OK" in caplog.text
+        assert len(app.storage_api.submissions) == 1
+        assert app.storage_api.submissions[0].verdict == "OK"
+        assert app.storage_api.submissions[0].score == expected_data["score"]
 
 
 @pytest.mark.parametrize("old_score", [None, 80, -42])
-def test_report_non_ok_submission_only_logs(app: Any, caplog: pytest.LogCaptureFixture, old_score: int | None) -> None:
+def test_report_failed_submission_preserves_scores(
+    app: Any, caplog: pytest.LogCaptureFixture, old_score: int | None
+) -> None:
     rms_user = app.rms_api.register_new_user(TEST_USERNAME, TEST_FIRST_NAME, TEST_LAST_NAME, TEST_EMAIL, TEST_PASSWORD)
     storage = app.storage_api
     storage.stored_user.rms_id = rms_user.id
@@ -536,6 +558,9 @@ def test_report_non_ok_submission_only_logs(app: Any, caplog: pytest.LogCaptureF
     assert "verdict=FAIL" in caplog.text
     assert f"task={TEST_TASK_NAME}" in caplog.text
     assert "reported_score=unavailable" in caplog.text
+    assert len(storage.submissions) == 1
+    assert storage.submissions[0].verdict == "FAIL"
+    assert storage.submissions[0].score is None
 
 
 @pytest.mark.parametrize("verdict", ["", "WA"])
@@ -742,16 +767,24 @@ def test_parse_flags_invalid_date(app):
     assert result == timedelta()
 
 
-def test_update_score_after_deadline(app):
-    course, group, task = app.storage_api.find_task(TEST_COURSE_NAME, TEST_TASK_NAME)
-    score = 100
-    flags = ""
-    old_score = 0
-    submit_time = datetime.now(ZoneInfo("UTC"))
+@pytest.mark.parametrize(
+    ("submit_time", "expected_score"),
+    [
+        pytest.param(datetime(2025, 9, 4, 23, 59, 59, tzinfo=ZoneInfo("UTC")), 100, id="before-end"),
+        pytest.param(datetime(2025, 9, 5, tzinfo=ZoneInfo("UTC")), 0, id="at-end"),
+    ],
+)
+def test_update_score_at_deadline_boundary(
+    mock_course: MockCourseBase, submit_time: datetime, expected_score: int
+) -> None:
+    group = ManytaskGroupConfig(
+        group="test",
+        start=datetime(2025, 9, 1, tzinfo=ZoneInfo("UTC")),
+        end=datetime(2025, 9, 5, tzinfo=ZoneInfo("UTC")),
+    )
+    task = ManytaskTaskConfig(task=TEST_TASK_NAME, score=100)
 
-    # Test with check_deadline=True
-    result = _update_score(course, group, task, score, flags, old_score, submit_time, check_deadline=True)
-    assert result == score * group.get_current_percent_multiplier(submit_time, course.deadlines_type)
+    assert _update_score(mock_course, group, task, 100, "", 0, submit_time) == expected_score
 
 
 @pytest.mark.parametrize(("score", "expected_score"), [(13, 10), (11, 8)])

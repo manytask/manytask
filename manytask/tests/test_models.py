@@ -89,17 +89,18 @@ def test_user_simple(session):
     assert retrieved.username == "test_user"
 
 
-def test_user_unique_username(session):
-    user1 = User(username="unique_user1", first_name="Ivan", last_name="Ivanov", rms_id="11", auth_id=11)
-    user2 = User(username="unique_user2", first_name="Oleg", last_name="Ivanov", rms_id="12", auth_id=12)
-    user3 = User(username="unique_user3", first_name="Ivan", last_name="Olegov", rms_id="13", auth_id=13)
-    user4 = User(username="unique_user4", first_name="Ivan", last_name="Olegov", rms_id="14", auth_id=14)
-    user5 = User(username="unique_user1", first_name="Ivan", last_name="Ivanov", rms_id="11", auth_id=11)
-    session.add_all([user1, user2, user3, user4])
-    session.commit()
-    session.add(user5)
-    with pytest.raises(IntegrityError):
-        session.commit()
+@pytest.mark.parametrize("field", ["username", "rms_id", "auth_id"])
+def test_user_identity_field_is_unique(session: Session, field: str) -> None:
+    original = User(username="original", first_name="Ivan", last_name="Ivanov", rms_id="101", auth_id=101)
+    session.add(original)
+    session.flush()
+
+    duplicate = User(username="another", first_name="Oleg", last_name="Petrov", rms_id="102", auth_id=102)
+    setattr(duplicate, field, getattr(original, field))
+    session.add(duplicate)
+
+    with pytest.raises(IntegrityError, match=rf"UNIQUE constraint failed: users\.{field}\b"):
+        session.flush()
 
 
 def test_course(session):

@@ -1,0 +1,26 @@
+# Keep the root context in sync with the COPY inputs in these two Dockerfiles.
+*
+
+!manytask/Dockerfile
+!manytask/pyproject.toml
+!manytask/uv.lock
+!manytask/VERSION
+!manytask/manytask/
+!course-template/
+
+!mr-reviewer/Dockerfile
+!mr-reviewer/pyproject.toml
+!mr-reviewer/uv.lock
+!mr-reviewer/README.md
+!mr-reviewer/app/
+
+# Ignore local files even inside the source trees included above.
+**/.git
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.env
+**/.env.*
