@@ -334,7 +334,7 @@ Each entry in `global_pipeline`, `tasks_pipeline`, or `report_pipeline` is a **p
 | `run` | `str` | yes | — | Plugin key name to execute (built-in or custom). |
 | `args` | `dict` | no | `{}` | Arguments passed to the plugin. Validated by the plugin's `Args` model. Supports [templating](#templating). |
 | `fail` | `str` | no | `fast` | Failure handling strategy. One of `fast`, `after_all`, `never`. See below. |
-| `run_if` | `bool` or template | no | `null` (always run) | Condition evaluated before running. Stage is skipped when false. Supports [templating](#templating). |
+| `run_if` | `bool` or template | no | `null` (no condition) | At runtime, the checker evaluates this before resolving the stage's arguments. If false, the stage is skipped. Supports [templating](#templating). |
 | `register_output` | `str` | no | `null` | If set, stores the stage result in `outputs.<key>` for use by later stages. Here `<key>` is the value this field is set to. |
 
 #### `fail` values
