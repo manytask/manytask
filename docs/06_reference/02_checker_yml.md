@@ -223,7 +223,22 @@ testing:
 | `skip_unchanged_tasks` | `str` | ➖ | `null` | Name of the task parameter holding glob patterns of student-editable files (e.g. `allow_change`). If set, `checker grade` skips (does not run and does not report) any detected task whose matching files are byte-identical to the published version. `null` disables the check. See details [below](#skip_unchanged_tasks). |
 | `global_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once** per checker run, before any task pipeline. |
 | `tasks_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once per task**. Can be overridden in `.task.yml` or `.tasks.yml`. |
-| `report_pipeline` | `list[stage]` | ➖ | `[]` | Reporting stages for each successful task. On a task or global pipeline failure, only `report_score_manytask` stages run for each affected task. Can be overridden in `.task.yml` or `.tasks.yml`. |
+| `report_pipeline` | `list[stage]` | ➖ | `[]` | Reporting stages for each selected task. See [reporting stages](#reporting-stages) for overrides and behavior on failure. |
+
+### Reporting stages
+
+When score reporting is enabled, the checker uses the first defined `report_pipeline` in this order.
+
+1. The task config in `.task.yml` or a named entry in `.tasks.yml`.
+2. The group config in `.group.yml`.
+3. The course config in `.checker.yml`.
+
+An explicit empty list overrides inherited stages. After a successful task pipeline, the checker uses
+the full configured list. After a task pipeline failure, it keeps only stages with
+`run: report_score_manytask`. If the global pipeline fails, the same filter applies to every selected task.
+
+The remaining stages still follow the usual [stage rules](#pipeline-stages), including `run_if`.
+A task sends a `FAIL` report only when a configured Manytask stage runs.
 
 ### `changes_detection`
 

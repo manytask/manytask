@@ -418,10 +418,11 @@ testing:
         check_deadline: true
 ```
 
-`checker grade` runs the configured reporting stages after a successful task.
-After a failure it runs only `report_score_manytask`, which sends `FAIL` without evaluating
-the score template. A global pipeline failure reports `FAIL` for every selected task.
-Manytask logs each failed attempt and preserves the student's grade.
+When score reporting is enabled, `checker grade` uses each selected task's configured
+`report_pipeline`. After a task failure, only stages configured with `run: report_score_manytask`
+are eligible to run, subject to their `run_if` conditions. If the global pipeline fails, this
+rule applies to every selected task. Each Manytask stage that runs sends `FAIL` without
+evaluating the score template. Manytask records each accepted `FAIL` report and preserves the student's grade.
 Provide the course token through the `MANYTASK_TOKEN` CI variable. Replace
 `course-name` in `report_url` with your course slug. The GitLab CI example reads the student's
 username from `GITLAB_USER_LOGIN`. For SourceCraft, configure the plugin to read the student's

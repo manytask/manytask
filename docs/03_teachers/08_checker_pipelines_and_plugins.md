@@ -13,18 +13,18 @@ Each pipeline is a sequence of plugins. Each plugin (pipeline stage) have argume
 
 ### 3 pipeline types
 
-There are 3 types of pipelines you need to define in `.checker.yml` file:
+The course's `.checker.yml` can define three types of pipelines.
 * `global_pipeline` - pipeline to be executed once for all checker repository.  
     You can place here any general compilation, installation, etc.  
 * `tasks_pipeline` - pipeline to be executed for each task.  
     You can place here any task-specific compilation, installation, etc.  
     For example, you run `pytest` by default, but for some tasks you want to have MR checked first.  
     (can be re-defined in `.task.yml`, or per entry in `.tasks.yml`)
-* `report_pipeline` runs after each successful task. If the task or global pipeline fails,
-    only `report_score_manytask` stages run. They report the failed attempt and preserve the score.
-    You can place here any task-specific score reporting, etc.  
-    For example, you can report the score to the Manytask platform, but for some tasks you want to have MR checked first.  
-    (can be re-defined in `.task.yml`, or per entry in `.tasks.yml`)
+* `report_pipeline` lists the stages available when score reporting is enabled. After a successful
+    task, the checker uses the full configured list. After a task or global pipeline failure,
+    it filters the list to stages with `run: report_score_manytask` and applies their `run_if` conditions.
+    A task sends a `FAIL` report only if one of those stages runs. The task or group config can
+    override the course's `report_pipeline`. See [reporting stages](../06_reference/02_checker_yml.md#reporting-stages).
 
 
 ## Plugins
