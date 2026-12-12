@@ -20,11 +20,11 @@ The course's `.checker.yml` can define three types of pipelines.
     You can place here any task-specific compilation, installation, etc.  
     For example, you run `pytest` by default, but for some tasks you want to have MR checked first.  
     (can be re-defined in `.task.yml`, or per entry in `.tasks.yml`)
-* `report_pipeline` lists the stages available when score reporting is enabled. After a successful
-    task, the checker uses the full configured list. After a task or global pipeline failure,
-    it filters the list to stages with `run: report_score_manytask` and applies their `run_if` conditions.
-    A task sends a `FAIL` report only if one of those stages runs. The task or group config can
-    override the course's `report_pipeline`. See [reporting stages](../06_reference/02_checker_yml.md#reporting-stages).
+* `report_pipeline` lists the stages available when score reporting is enabled. Each eligible stage
+    follows its `run_if` condition, which can read `task.verdict`. When the verdict is `FAIL`, only
+    stages configured with `run: report_score_manytask` are eligible. The task or group config can
+    override the course's `report_pipeline`. See [reporting stages](../06_reference/02_checker_yml.md#reporting-stages)
+    for how the checker determines the verdict.
 
 
 ## Plugins

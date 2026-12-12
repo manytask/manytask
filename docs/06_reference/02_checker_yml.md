@@ -233,12 +233,25 @@ When score reporting is enabled, the checker uses the first defined `report_pipe
 2. The group config in `.group.yml`.
 3. The course config in `.checker.yml`.
 
-An explicit empty list overrides inherited stages. After a successful task pipeline, the checker uses
-the full configured list. After a task pipeline failure, it keeps only stages with
-`run: report_score_manytask`. If the global pipeline fails, the same filter applies to every selected task.
+An explicit empty list overrides inherited stages. The checker sets `task.verdict` before it
+evaluates reporting stages.
 
-The remaining stages still follow the usual [stage rules](#pipeline-stages), including `run_if`.
-A task sends a `FAIL` report only when a configured Manytask stage runs.
+| Grading outcome | `task.verdict` |
+| --- | --- |
+| The task pipeline succeeds. | `OK` |
+| The task pipeline fails. | `FAIL` |
+| The global pipeline fails, so the selected task is skipped. | `FAIL` |
+
+The [`fail` policy](#pipeline-stages) controls whether a stage error fails its pipeline. A task can
+have an `OK` verdict even if a test stage encountered an error that the checker ignores because
+of `fail: never` or partial scoring.
+
+A reporting stage's `run_if` can use `task.verdict` to skip that stage. With `OK`, every configured
+reporting stage is eligible. With `FAIL`, the checker first filters the list to stages with
+`run: report_score_manytask`, then applies the usual [stage rules](#pipeline-stages), including
+each remaining stage's `run_if`. A task sends a `FAIL` report only when a configured Manytask
+stage runs. A reporting pipeline can fail after the grading verdict has already been computed.
+For example, the checker can compute `OK` and then report an HTTP error when sending it.
 
 ### `changes_detection`
 
