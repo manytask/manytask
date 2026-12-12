@@ -915,6 +915,11 @@ def edit_course(course_name: str) -> ResponseReturnValue:
         course=course,
         eligible_course_admins=eligible_course_admins,
         rms=app.app_config.rms,
+        ci_repo_host=(
+            f"{app.app_config.sourcecraft_url.rstrip('/')}/{app.app_config.sourcecraft_org_slug}"
+            if app.app_config.rms == "sourcecraft"
+            else app.app_config.gitlab_oauth_url
+        ),
     )
 
 

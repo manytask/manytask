@@ -1671,3 +1671,35 @@ def test_sourcecraft_pending_invitation_still_shows_course_instructions(app, moc
     assert response.status_code == HTTPStatus.OK
     assert b"SourceCraft" in response.data
     assert b"invitation" in response.data
+
+
+def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gitlab_oauth) -> None:
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.token = "sample-secret-course-token"
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    content = settings.get_text()
+    assert course.gitlab_course_public_repo in content
+    assert course.gitlab_course_students_group in content
+    assert f"/api/{TEST_COURSE_NAME}/update_config" in content
+    assert f"/api/{TEST_COURSE_NAME}/report" in content
+    assert "MANYTASK_TOKEN" in content
+    assert course.token not in content
+    assert settings.find("dt", string="Runner") is None
+    registry = settings.find("dt", string="Container registry").find_next_sibling("dd")
+    registry_terms = {code.get_text() for code in registry.find_all("code")}
+    assert {"$CI_REGISTRY_IMAGE", "<gitlab-host>:5050", course.gitlab_course_group} <= registry_terms
+    assert {"read_registry", "write_registry", "DOCKER_AUTH_CONFIG"} <= registry_terms
+    assert {"REGISTRY", "REGISTRY_USERNAME", "REGISTRY_PASSWORD", "TESTENV_IMAGE"} <= registry_terms
+
+
+def test_course_ci_settings_include_sourcecraft_organization(app, mock_gitlab_oauth) -> None:
+    app.app_config.rms = "sourcecraft"
+    app.app_config.sourcecraft_url = "https://sourcecraft.example"
+    app.app_config.sourcecraft_org_slug = "teaching-org"
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    assert f"https://sourcecraft.example/teaching-org/{course.gitlab_course_public_repo}" in settings.get_text()
