@@ -22,7 +22,6 @@ from .pipeline import (
     TaskPipelineVariables,
 )
 from .plugins import load_plugins
-from .plugins.manytask import ManytaskPlugin
 from .utils import print_header_info, print_info, print_separator
 
 
@@ -170,9 +169,7 @@ class Tester:
             pipeline_conf = self.testing_config.tasks_pipeline
         return PipelineRunner(pipeline_conf, self.plugins, verbose=self.verbose)
 
-    def _get_task_report_pipeline_runner(
-        self, task: FileSystemTask, verdict: SubmissionVerdict = SubmissionVerdict.OK
-    ) -> PipelineRunner:
+    def _get_task_report_pipeline_runner(self, task: FileSystemTask) -> PipelineRunner:
         pipeline_conf = task.config.report_pipeline
         if pipeline_conf is None:
             group_config = self._get_group_config(task)
@@ -180,19 +177,7 @@ class Tester:
                 pipeline_conf = group_config.report_pipeline
         if pipeline_conf is None:
             pipeline_conf = self.testing_config.report_pipeline
-        # Existing course configs need no changes to report failed submissions.
-        # A failed pipeline may never produce the output used by its score template.
-        report_pipeline = []
-        for stage in pipeline_conf:
-            if stage.run == ManytaskPlugin.name:
-                args = {**stage.args, "verdict": verdict.value}
-                if verdict is not SubmissionVerdict.OK:
-                    args["score"] = None
-                stage = stage.model_copy(update={"args": args})
-            elif verdict is not SubmissionVerdict.OK:
-                continue
-            report_pipeline.append(stage)
-        return PipelineRunner(report_pipeline, self.plugins, verbose=self.verbose)
+        return PipelineRunner(pipeline_conf, self.plugins, verbose=self.verbose)
 
     def validate(self) -> None:
         # get all tasks
@@ -256,9 +241,10 @@ class Tester:
         task_variables.verdict = (
             SubmissionVerdict.OK if task_pipeline_result else SubmissionVerdict.FAIL
         )
-        report_pipeline = self._get_task_report_pipeline_runner(
-            task, task_variables.verdict
-        )
+        if not task_pipeline_result and not self.testing_config.report_after_failure:
+            return task_pipeline_result, None
+
+        report_pipeline = self._get_task_report_pipeline_runner(task)
         print_info(f"Reporting <{task.name}> task tests:", color="pink")
         task_report_result: PipelineResult | None = None
         if report:
@@ -323,6 +309,8 @@ class Tester:
             print_info(str(global_pipeline_result), color="pink")
 
             global_failed = not global_pipeline_result
+            if global_failed and not self.testing_config.report_after_failure:
+                raise TestingError("Global pipeline failed")
 
         failed_tasks = []
         failed_reports = []

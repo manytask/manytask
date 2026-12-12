@@ -224,6 +224,7 @@ testing:
 | `global_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once** per checker run, before any task pipeline. |
 | `tasks_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once per task**. Can be overridden in `.task.yml` or `.tasks.yml`. |
 | `report_pipeline` | `list[stage]` | ➖ | `[]` | Reporting stages for each selected task. See [reporting stages](#reporting-stages) for overrides and behavior on failure. |
+| `report_after_failure` | `bool` | ➖ | `false` | Also evaluate the reporting pipeline after a task pipeline failure or for each selected task after a global pipeline failure. |
 
 ### Reporting stages
 
@@ -246,12 +247,19 @@ The [`fail` policy](#pipeline-stages) controls whether a stage error fails its p
 have an `OK` verdict even if a test stage encountered an error that the checker ignores because
 of `fail: never` or partial scoring.
 
-A reporting stage's `run_if` can use `task.verdict` to skip that stage. With `OK`, every configured
-reporting stage is eligible. With `FAIL`, the checker first filters the list to stages with
-`run: report_score_manytask`, then applies the usual [stage rules](#pipeline-stages), including
-each remaining stage's `run_if`. A task sends a `FAIL` report only when a configured Manytask
-stage runs. A reporting pipeline can fail after the grading verdict has already been computed.
-For example, the checker can compute `OK` and then report an HTTP error when sending it.
+By default, the checker evaluates the reporting pipeline for `OK` verdicts. With
+`testing.report_after_failure: true`, it also evaluates it for `FAIL` verdicts. All configured
+stages follow the usual [stage rules](#pipeline-stages). Use `run_if` to choose which verdicts
+a stage handles. For example, `run_if: ${{ task.verdict == "OK" }}` limits a stage to successful tasks.
+The runner checks the condition before resolving the stage's arguments.
+
+Before enabling `report_after_failure` on an existing course, review the conditions on its reporting
+stages, including group and task overrides. To report failed submissions to Manytask, pass
+`verdict: ${{ task.verdict }}` to the reporting plugin and guard any score expression that reads
+test outputs. See [the reporting plugin example](03_checker_plugins.md#report_score_manytask).
+
+A reporting pipeline can fail after the grading verdict has already been computed. For example,
+the checker can compute `OK` and then report an HTTP error when sending it.
 
 ### `changes_detection`
 
@@ -365,7 +373,7 @@ Each entry in `global_pipeline`, `tasks_pipeline`, or `report_pipeline` is a **p
 | `run` | `str` | yes | — | Plugin key name to execute (built-in or custom). |
 | `args` | `dict` | no | `{}` | Arguments passed to the plugin. Validated by the plugin's `Args` model. Supports [templating](#templating). |
 | `fail` | `str` | no | `fast` | Failure handling strategy. One of `fast`, `after_all`, `never`. See below. |
-| `run_if` | `bool` or template | no | `null` (always run) | Condition evaluated before running. Stage is skipped when false. Supports [templating](#templating). |
+| `run_if` | `bool` or template | no | `null` (no condition) | At runtime, the checker evaluates this before resolving the stage's arguments. If false, the stage is skipped. Supports [templating](#templating). |
 | `register_output` | `str` | no | `null` | If set, stores the stage result in `outputs.<key>` for use by later stages. Here `<key>` is the value this field is set to. |
 
 #### `fail` values

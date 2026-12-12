@@ -37,6 +37,7 @@ def _grade_shared_tasks(
             "export": {"destination": "https://example.com/public"},
             "testing": {
                 "changes_detection": "last_commit_changes",
+                "report_after_failure": True,
                 "tasks_pipeline": [
                     {
                         "name": "Test selected disk operation",
@@ -55,11 +56,12 @@ def _grade_shared_tasks(
                 ],
                 "report_pipeline": [
                     {
-                        "name": "Report successful disk operation",
+                        "name": "Report disk operation",
                         "run": "report_score_manytask",
                         "args": {
                             "username": "student",
                             "task_name": "${{ task.task_name }}",
+                            "verdict": "${{ task.verdict }}",
                             "score": "${{ task.task_score_percent }}",
                             "report_url": REPORT_URL,
                             "report_token": "test-token",

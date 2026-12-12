@@ -22,10 +22,11 @@ TIMESTAMP = datetime(2025, 1, 1, tzinfo=timezone.utc)
 
 
 @pytest.mark.parametrize(
-    "failures, report, dry_run, expected_error, expected_events",
+    "failures, report_after_failure, report, dry_run, expected_error, expected_events",
     [
         (
             set(),
+            True,
             True,
             False,
             None,
@@ -34,6 +35,7 @@ TIMESTAMP = datetime(2025, 1, 1, tzinfo=timezone.utc)
         (
             {"task:first"},
             True,
+            True,
             False,
             "Task pipelines failed",
             ["global", "task:first", "report:first", "task:second", "report:second"],
@@ -41,12 +43,14 @@ TIMESTAMP = datetime(2025, 1, 1, tzinfo=timezone.utc)
         (
             {"report:first"},
             True,
+            True,
             False,
             "Reporting score failed",
             ["global", "task:first", "report:first", "task:second", "report:second"],
         ),
         (
             {"report:first"},
+            True,
             False,
             False,
             None,
@@ -56,22 +60,34 @@ TIMESTAMP = datetime(2025, 1, 1, tzinfo=timezone.utc)
             set(),
             True,
             True,
+            True,
             None,
             ["global", "task:first", "report:first", "task:second", "report:second"],
         ),
         (
             {"global"},
             True,
+            True,
             False,
             "Global pipeline failed",
             ["global", "report:first", "report:second"],
         ),
+        (
+            {"task:first"},
+            False,
+            True,
+            False,
+            "Task pipelines failed",
+            ["global", "task:first", "task:second", "report:second"],
+        ),
+        ({"global"}, False, True, False, "Global pipeline failed", ["global"]),
     ],
 )
 def test_pipeline_execution_order_and_reporting(
     mocker: MockerFixture,
     tmp_path: Path,
     failures: set[str],
+    report_after_failure: bool,
     report: bool,
     dry_run: bool,
     expected_error: str | None,
@@ -100,7 +116,7 @@ def test_pipeline_execution_order_and_reporting(
             "version": 1,
             "structure": {},
             "export": {"destination": "https://example.com/public"},
-            "testing": {},
+            "testing": {"report_after_failure": True} if report_after_failure else {},
         }
     )
     mocker.patch("checker.tester.load_plugins", return_value={})
@@ -143,7 +159,7 @@ def test_pipeline_execution_order_and_reporting(
     mocker.patch.object(
         tester,
         "_get_task_report_pipeline_runner",
-        side_effect=lambda task, verdict: runner("report", task.name),
+        side_effect=lambda task: runner("report", task.name),
     )
     if expected_error:
         with pytest.raises(TestingError, match=expected_error):

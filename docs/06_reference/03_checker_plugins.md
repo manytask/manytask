@@ -176,18 +176,20 @@ Combine multiple score percentages into a single value using a weighted strategy
 ## `report_score_manytask`
 
 Configure this plugin as a stage in `report_pipeline` to report submissions via the Manytask [REST API](04_rest_api.md).
-When score reporting is enabled and the stage runs, the checker supplies `OK` after a successful task
-pipeline or `FAIL` after a task or global pipeline failure. A stage can still be skipped by `run_if`.
+The plugin defaults to an `OK` verdict. To also send failed attempts, enable
+`testing.report_after_failure`, pass `task.verdict` to the plugin, and use `run_if` as needed.
 See [reporting stages](02_checker_yml.md#reporting-stages) for how the checker selects the stages.
 
-On failure, the checker skips the configured score template and the plugin sends `score=unavailable`.
-The API preserves the student's grade when it accepts a `FAIL` report.
+The plugin sends `score=unavailable` for a `FAIL` verdict. If your score expression reads test
+outputs, make that lookup conditional on `OK` as shown below. The API preserves the student's
+grade when it accepts a `FAIL` report.
 Older servers reject this value with HTTP 400 before updating the grade, even when
 `allow_reduction` is enabled. Deploy the API first so it can accept failures as soon as the checker sends them.
 An HTTP error fails the stage. The current retry configuration sends the POST request only once on HTTP errors.
 
 Provide exactly one non-empty RMS identifier, `username` or `user_id`. Blank values are treated as unset.
-This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
+This GitLab example uses the student's login from `GITLAB_USER_LOGIN` and supports both verdicts
+when `testing.report_after_failure` is enabled.
 
 ```yaml
 - name: "Report score"
@@ -195,7 +197,8 @@ This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
   args:
     username: ${{ env.GITLAB_USER_LOGIN }}
     task_name: ${{ task.task_name }}
-    score: ${{ outputs.test_result.percentage }}
+    verdict: ${{ task.verdict }}
+    score: ${{ outputs.test_result.percentage if task.verdict == "OK" else none }}
     report_url: https://manytask.example.com/api/course-name/report
     report_token: ${{ env.MANYTASK_TOKEN }}
     check_deadline: true
@@ -206,7 +209,7 @@ This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
 | `username` | `str` | if `user_id` is unset | — | Student's username in RMS. |
 | `user_id` | `str` | if `username` is unset | — | Student's user ID in RMS. |
 | `task_name` | `str` | yes | — | Task identifier as registered in `.manytask.yml`. |
-| `verdict` | `str` | no | `OK` | Submission verdict. In `report_pipeline`, the checker sets this from the pipeline result. Only `OK` updates scores. |
+| `verdict` | `str` | no | `OK` | Submission verdict sent to the API. Use `${{ task.verdict }}` to send the pipeline outcome. Only `OK` updates scores. |
 | `score` | `float \| int \| null` | yes | — | Score to report, in `[0.0, 1.0]` (bonus scores may exceed `1.0` but float larger than `2.0` will not be accepted). |
 | `report_url` | `AnyUrl` | yes | — | Full score endpoint URL: `https://<host>/api/<course_name>/report`. The plugin uses it as given. |
 | `report_token` | `str` | yes | — | Authentication token for the Manytask API. |
@@ -228,7 +231,8 @@ This GitLab example uses the student's login from `GITLAB_USER_LOGIN`.
 
 Use this step in `testing.report_pipeline` in `.checker.yml`. SourceCraft supplies the student's
 RMS user ID in `SOURCECRAFT_CALLER_ID`. Set `MANYTASK_TOKEN` in CI to your Manytask course token.
-The `tojson` filter preserves the ID as a string when it contains only digits.
+The `tojson` filter preserves the ID as a string when it contains only digits. Enable
+`testing.report_after_failure` to send both verdicts.
 
 ```yaml
 - name: "Report score"
@@ -236,7 +240,8 @@ The `tojson` filter preserves the ID as a string when it contains only digits.
   args:
     user_id: ${{ env.SOURCECRAFT_CALLER_ID | tojson }}
     task_name: ${{ task.task_name }}
-    score: ${{ outputs.test_result.percentage }}
+    verdict: ${{ task.verdict }}
+    score: ${{ outputs.test_result.percentage if task.verdict == "OK" else none }}
     report_url: https://manytask.example.com/api/course-name/report
     report_token: ${{ env.MANYTASK_TOKEN }}
     check_deadline: true

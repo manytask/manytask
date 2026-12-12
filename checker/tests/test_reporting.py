@@ -57,6 +57,7 @@ def _create_tester(
             "structure": {},
             "export": {"destination": "https://example.com/public"},
             "testing": {
+                "report_after_failure": True,
                 "tasks_pipeline": [
                     {
                         "name": "Test task",
@@ -80,6 +81,7 @@ def _create_tester(
                         "args": {
                             **(report_identity or {"username": "student"}),
                             "task_name": "${{ task.task_name }}",
+                            "verdict": "${{ task.verdict }}",
                             "score": "${{ task.task_score_percent }}",
                             "report_url": REPORT_URL,
                             "report_token": "test-token",
@@ -191,7 +193,7 @@ def test_failed_submissions_are_reported_without_score_outputs(
     tester = _create_tester(tmp_path, mocker, {"first", "second"})
     # Simulate compilation failing before the score-producing test stage runs.
     tester.testing_config.report_pipeline[0].args["score"] = (
-        "${{ outputs.tests.percentage }}"
+        '${{ outputs.tests.percentage if task.verdict == "OK" else none }}'
     )
     if global_failure:
         tester.global_pipeline = tester._get_task_pipeline_runner(
@@ -225,15 +227,17 @@ def test_failed_submissions_are_reported_without_score_outputs(
     assert tester.testing_config.report_pipeline[0].args == original_report_args
 
 
-def test_custom_report_stage_runs_only_for_passing_tasks(
-    tmp_path: Path, mocker: MockerFixture
+@pytest.mark.parametrize(("stage_verdict", "task_name"), [("OK", "second"), ("FAIL", "first")])
+def test_run_if_controls_custom_reporting_stages(
+    tmp_path: Path, mocker: MockerFixture, stage_verdict: str, task_name: str
 ) -> None:
     tester = _create_tester(tmp_path, mocker, {"first"})
     tester.testing_config.report_pipeline.insert(
         0,
         PipelineStageConfig(
-            name="Mark successful task",
+            name="Mark reported task",
             run="run_script",
+            run_if=f'${{{{ task.verdict == "{stage_verdict}" }}}}',
             args={
                 "origin": "${{ global.temp_dir }}/${{ task.task_sub_path }}",
                 "script": [
@@ -251,8 +255,7 @@ def test_custom_report_stage_runs_only_for_passing_tasks(
         ):
             tester.run(tmp_path, timestamp=TIMESTAMP)
 
-    assert not (tmp_path / "first" / "reported").exists()
-    assert (tmp_path / "second" / "reported").is_file()
+    assert [path.parent.name for path in tmp_path.glob("*/reported")] == [task_name]
     assert [
         parse_qs(request.text)["verdict"] for request in reports.request_history
     ] == [

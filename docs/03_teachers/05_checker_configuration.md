@@ -405,6 +405,7 @@ testing:
         timeout: ${{ parameters.timeout }}
         report_percentage: true
 
+  report_after_failure: true
   report_pipeline:
     - name: "Report score to manytask"
       run: "report_score_manytask"
@@ -412,17 +413,19 @@ testing:
         origin: "${{ global.temp_dir }}"
         username: ${{ env.GITLAB_USER_LOGIN }}
         task_name: ${{ task.task_name }}
-        score: ${{ outputs.private_tests.percentage }}
+        verdict: ${{ task.verdict }}
+        score: ${{ outputs.private_tests.percentage if task.verdict == "OK" else none }}
         report_url: https://app.manytask.org/api/course-name/report
         report_token: ${{ env.MANYTASK_TOKEN }}
         check_deadline: true
 ```
 
-When score reporting is enabled, `checker grade` uses each selected task's configured
-`report_pipeline`. After a task failure, only stages configured with `run: report_score_manytask`
-are eligible to run, subject to their `run_if` conditions. If the global pipeline fails, this
-rule applies to every selected task. Each Manytask stage that runs sends `FAIL` without
-evaluating the score template. Manytask records each accepted `FAIL` report and preserves the student's grade.
+By default, `checker grade` runs the configured `report_pipeline` after a successful task.
+To report both outcomes, pass `task.verdict` to the reporting stage and enable
+`testing.report_after_failure` as shown above. The score expression reads the test output only
+when the verdict is `OK`. Set `run_if` on any stages that should run for a particular verdict.
+If the global pipeline fails, every selected task has verdict `FAIL` for reporting. Manytask
+records each accepted `FAIL` report and preserves the student's grade.
 Provide the course token through the `MANYTASK_TOKEN` CI variable. Replace
 `course-name` in `report_url` with your course slug. The GitLab CI example reads the student's
 username from `GITLAB_USER_LOGIN`. For SourceCraft, configure the plugin to read the student's
