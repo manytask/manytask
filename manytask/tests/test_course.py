@@ -8,11 +8,6 @@ from manytask.course import (
 )
 
 
-class TestTask:
-    def test_dummy(self) -> None:
-        assert True
-
-
 def test_resolve_effective_ci_config_path_uses_configured_value():
     assert resolve_effective_ci_config_path("custom/path.yml@group/repo", "group/repo") == "custom/path.yml@group/repo"
 
