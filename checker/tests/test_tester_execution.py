@@ -159,7 +159,10 @@ def test_task_workspaces_are_prepared_only_for_restricted_tasks(
     tester.structure_config = mocker.Mock()
     tester.verbose = True
     tester.dry_run = dry_run
-    tasks = [FileSystemTask(name, name, CheckerSubConfig.default()) for name in allowed_patterns]
+    tasks = [
+        FileSystemTask(name, name, CheckerSubConfig.default())
+        for name in allowed_patterns
+    ]
 
     tester._prepare_task_workspaces(tmp_path, tasks, allowed_patterns)
 
