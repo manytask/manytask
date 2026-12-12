@@ -1,9 +1,12 @@
 # Prepare a private Manytask course repository
 
-Assume the private GitLab project already exists, for example on gitlab.com.
-This skill works in its local clone: it prepares tasks, configuration, Docker
-and CI using Manytask's `course-template/` as an example. No project creation
-through the API is required.
+Start with the existing private GitLab project and its local clone. Prepare
+its tasks, configuration, Docker and CI using Manytask's `course-template/`
+as an example.
+
+## SourceCraft interface setup
+
+Use the [SourceCraft course setup](sourcecraft.md) for a SourceCraft course.
 
 ## 1. Clone the existing private repository
 
@@ -76,7 +79,7 @@ anything you have already specified. For example:
 | What is the course name and API base URL? | `https://app.manytask.org/api/<COURSE_NAME>` after confirming the course slug; your own Manytask deployment; decide later |
 | Where should student repositories be created? | The sibling `<COURSE_GROUP>/students` group on the public repository's GitLab; a different group |
 | Where are the course images stored? | An existing confirmed image path; otherwise the GitLab Container Registry attached to the public assignment repository (our usual setup); another Docker-compatible registry; decide later. Confirm the registry host and image namespace/path |
-| Which runner and registry access are available? | An existing Docker-socket runner; a Docker-in-Docker runner; not configured yet. Use existing student pull access if available |
+| Which runner and registry access are available? | A runner that supports rootless BuildKit; an existing course-specific build runner; not configured yet. Use existing student pull access if available |
 | How far should setup go? | Prepare local files and tasks only; also configure integration. Confirm any missing task behavior, grading or deadline requirements using proposed defaults |
 
 The agent asks a small batch of related questions at a time. It should show a
@@ -390,11 +393,9 @@ public rules override private rules.
 
 ### Runner and registry
 
-The current template uses `/var/run/docker.sock` and explicitly sets
-`DOCKER_HOST=unix:///var/run/docker.sock`. It needs a runner with that socket
-mounted; gitlab.com shared runners do not guarantee this setup. Choose a suitable
-self-managed runner and tags, or adapt `.docker` for Docker-in-Docker, including
-the service, TLS and DOCKER_HOST. Do not mix the two modes.
+The current template uses rootless BuildKit. Choose a runner that allows user
+namespaces inside the job container. Follow the runner settings in the
+[`course-template` README](../../../course-template/README.md).
 
 When images live outside the source project's default registry, the template still points to the
 source GitLab registry. In your **private repository's `.releaser-ci.yml`**,

@@ -9,9 +9,22 @@ The setup for manytask in a nutshell looks as the following:
 
 ---
 
-### Gitlab
+### GitLab
 
-Manytask currently operates only with self-hosted gitlab instance (to easily create accounts for users and use oauth)
+The GitLab backend (`RMS=gitlab`) requires **GitLab 18.7 or later**. Starting with
+18.7, the Planner role can read private Git repositories. At startup Manytask
+checks the version via the authenticated GitLab API before initializing the
+database. If the check fails, verify `GITLAB_URL`, `GITLAB_ADMIN_TOKEN` and API
+connectivity. Upgrade older instances before starting this version of Manytask.
+See [GitLab repository permissions](https://docs.gitlab.com/user/permissions/#project-repositories).
+
+On enrollment Manytask grants **Planner** on the public repository and **Developer**
+on the student's own fork. The public repository can have **Private** visibility
+in GitLab. Students can fetch newly published tasks from it and use its shared
+CI configuration. Give the grading runner its own pull-only credentials for
+private images. A registry set to **Only Project Members** requires Reporter
+or higher to pull with a personal account. The role applies to the student's
+GitLab identity. Jobs can also use any registry credentials they inherit.
 
 1. Run self-hosted gitlab instance (separate server)  
 
@@ -91,15 +104,18 @@ The following steps you need to take **each semester** (each new course with new
 
 ### Gitlab
 
-You need to create a public repository with students assignments and group where students' repo will be stored.
+You need a public repository and a group for the students' forks.
 (Students' repos will be created by manytask automatically, but you should update `.env` file with repo and group names)
 
 
-1. Create public (or internal) repository with course assignments (to fork students repo from)
+1. Create the public repository that students will fork. Choose **Private** visibility if only enrolled students should be able to read the assignments.
    Naming example: `python/public-[YEAR]-[fall/spring]`  
 
+   Manytask disables merge requests and public job visibility when it provisions
+   the public repository. Students open merge requests in their own forks, where
+   the target project defaults to the fork itself.
+
    * In the CI-CD settings:
-     * Disable "Public pipelines" to hide private tests logs
      * Enable "Auto-cancel redundant, pending pipelines"
      * Disable "Auto DevOps"
      * Enable "Shared runners"

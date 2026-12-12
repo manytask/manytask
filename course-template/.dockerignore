@@ -1,0 +1,14 @@
+.git
+**/.git
+.venv
+**/__pycache__
+**/*_cache
+**/*.pyc
+**/.env
+**/.env.*
+**/.netrc
+**/*.pem
+**/*.key
+.sourcecraft
+.sourcecraft.public
+export

@@ -76,7 +76,7 @@ This is the smallest end-to-end example that:
 - passes `checker validate` and `checker check`,
 - demonstrates the `.template` strategy for hiding reference solutions,
 - separates public and private tests,
-- reports its score back to the Manytask web app once the report pipeline is enabled in CI.
+- reports its score back to the Manytask web app when the GitLab grading job has the course token.
 
 For several tasks in one folder, replace its `.task.yml` with `.tasks.yml` and define a nonempty
 `tasks` mapping. See [the shared-folder example](05_checker_configuration.md#several-tasks-in-one-folder).
@@ -105,9 +105,9 @@ The template wires this in two pipelines:
 2. **Student repo (`.gitlab-ci.yml`)** — on every push, the **`grade`** job uses the
    testenv image (`image: "$TESTENV_IMAGE"`) and runs `checker grade . /opt/course`:
    the student's solution comes from the checkout (`.`), the hidden tests come from the
-   baked `/opt/course`. To report the score to the web app, enable the
-   `report_pipeline` (`report_score_manytask`) in `.checker.yml`, set `report_url` to
-   `https://<host>/api/<course_name>/report`, and provide a `MANYTASK_TOKEN` CI variable.
+   baked `/opt/course`. The template's `report_pipeline` sends scores when GitLab provides
+   the student login and `MANYTASK_TOKEN`. Set `report_url` in the private `.checker.yml`
+   to `https://<host>/api/<course_name>/report` before building the testenv image.
    `checker grade` enables reporting by default when detecting tasks automatically.
    Runs with `--task`, `--group`, or `--all-tasks` report only with `--submit-score`;
    `checker check` never sends scores.

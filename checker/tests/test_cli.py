@@ -462,6 +462,51 @@ class TestGradeReporting:
 
 
 class TestExport:
+    def test_common_example_public_export(
+        self, course_root: Path, tmp_path: Path
+    ) -> None:
+        example = Path(__file__).resolve().parents[2] / "common.example.yml"
+        shutil.copyfile(example, course_root / CHECKER_YML_NAME)
+        for name in (
+            ".gitignore",
+            ".gitlab-ci.yml",
+            ".gitlab-ci-students.yml",
+            ".releaser-ci.yml",
+            ".env",
+            "base.docker",
+        ):
+            (course_root / name).touch()
+
+        task = course_root / "group1/task1_1"
+        (task / "README.md").write_text("Assignment")
+        (task / "test_public.py").touch()
+        (task / "test_private.cpp").touch()
+        (task / "data_private").mkdir()
+        (task / "data_private" / "case.txt").touch()
+        (task / "solution.py").write_text(SOLVED_CONTENT)
+        (task / "solution.py.template").write_text(TEMPLATE_CONTENT)
+
+        public = tmp_path / "public"
+        result = CliRunner().invoke(cli, ["export", str(course_root), str(public)])
+
+        assert result.exit_code == 0, (result.output, result.exception)
+        assert {file.name for file in public.iterdir() if file.is_file()} == {
+            ".gitignore",
+            ".gitlab-ci.yml",
+            ".gitlab-ci-students.yml",
+            CHECKER_YML_NAME,
+            MANYTASK_YML_NAME,
+        }
+        assert (public / "group1/.group.yml").is_file()
+        public_task = public / task.relative_to(course_root)
+        assert {entry.name for entry in public_task.iterdir()} == {
+            ".task.yml",
+            "README.md",
+            "test_public.py",
+            "solution.py",
+        }
+        assert (public_task / "solution.py").read_text() == TEMPLATE_CONTENT
+
     @pytest.mark.parametrize("command", ["export", "export-private"])
     def test_copy_details_are_opt_in(self, course_root: Path, command: str) -> None:
         export_root = course_root.parent / command

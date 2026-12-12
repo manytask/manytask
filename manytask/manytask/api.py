@@ -14,7 +14,7 @@ from enum import Enum
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
-from manytask.abstract import RmsApiException, StorageApi, StoredUser
+from manytask.abstract import RmsApiException, StorageApi, StoredUser, SubmissionReport
 from manytask.database import NamespaceNotEmptyError, TaskDisabledError
 
 from .abstract import RmsApi, RmsUser
@@ -58,6 +58,7 @@ from .utils.generic import (
     sanitize_and_validate_comment,
     sanitize_log_data,
 )
+from .verdict import SubmissionVerdict
 
 
 logger = logging.getLogger(__name__)
@@ -524,10 +525,10 @@ def report_score(course_name: str) -> ResponseReturnValue:
         request.form, app.rms_api, app.storage_api, course.course_name
     )
 
-    reported_score = _process_score(request.form, task.score)
-    if reported_score is None:
-        reported_score = task.score
-        logger.info("Got score=None; set max score for %s of %s", task.name, task.score)
+    try:
+        verdict = SubmissionVerdict(request.form.get("verdict", SubmissionVerdict.OK.value))
+    except ValueError:
+        abort(HTTPStatus.BAD_REQUEST, "Verdict must be OK or FAIL")
 
     check_deadline = True
     if "check_deadline" in request.form:
@@ -546,24 +547,57 @@ def report_score(course_name: str) -> ResponseReturnValue:
     manytask_username = stored_user.username
 
     logger.info(
-        f"user={manytask_username} (rms_id={rms_user.id}), task={task.name}, "
-        f"reported_score={reported_score}, submit_time={submit_time}, check_deadline={check_deadline}"
+        "Submission: course=%s, user=%s (rms_id=%s), task=%s, verdict=%s, "
+        "reported_score=%s, submit_time=%s, check_deadline=%s",
+        sanitize_log_data(course.course_name),
+        sanitize_log_data(manytask_username),
+        sanitize_log_data(rms_user.id),
+        sanitize_log_data(task.name),
+        sanitize_log_data(verdict),
+        sanitize_log_data(request.form.get("score")),
+        submit_time,
+        check_deadline,
     )
 
-    update_function = functools.partial(
-        _update_score,
-        course,
-        group,
-        task,
-        reported_score,
-        submit_time=submit_time,
-        check_deadline=check_deadline,
-        allow_reduction=allow_reduction,
-    )
+    result: dict[str, Any] = {
+        "user_id": rms_user.id,
+        "username": manytask_username,
+        "task": task.name,
+        "verdict": verdict.value,
+        "commit_time": submit_time.isoformat(sep=" "),
+        "submit_time": submit_time.isoformat(sep=" "),
+    }
+    reported_score = None
+    update_function = None
+    if verdict is SubmissionVerdict.OK:
+        reported_score = _process_score(request.form, task.score)
+        if reported_score is None:
+            reported_score = task.score
+            logger.info("Got score=None; set max score for %s of %s", task.name, task.score)
+        update_function = functools.partial(
+            _update_score,
+            course,
+            group,
+            task,
+            reported_score,
+            submit_time=submit_time,
+            check_deadline=check_deadline,
+            allow_reduction=allow_reduction,
+        )
     try:
-        final_score = app.storage_api.store_score(course.course_name, manytask_username, task.name, update_function)
+        final_score = app.storage_api.store_submission(
+            course.course_name,
+            manytask_username,
+            task.name,
+            SubmissionReport(submit_time=submit_time, verdict=verdict, score=reported_score),
+            update_function,
+        )
     except NoResultFound:
         return _student_not_enrolled_response()
+
+    result["score"] = final_score
+    if verdict is not SubmissionVerdict.OK:
+        return result, HTTPStatus.OK
 
     logger.info("Stored final_score=%s for user=%s, task=%s", final_score, manytask_username, task.name)
 
@@ -578,14 +612,7 @@ def report_score(course_name: str) -> ResponseReturnValue:
         logger.error("Failed to recalculate grade for user=%s: %s", manytask_username, str(e))
         # Don't fail the request if grade calculation fails
 
-    return {
-        "user_id": rms_user.id,
-        "username": manytask_username,
-        "task": task.name,
-        "score": final_score,
-        "commit_time": submit_time.isoformat(sep=" ") if submit_time else "None",
-        "submit_time": submit_time.isoformat(sep=" "),
-    }, HTTPStatus.OK
+    return result, HTTPStatus.OK
 
 
 @bp.get("/score")
