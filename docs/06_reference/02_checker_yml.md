@@ -223,7 +223,25 @@ testing:
 | `skip_unchanged_tasks` | `str` | ➖ | `null` | Name of the task parameter holding globs for the published-version comparison, such as `allow_change` or `check_on_change`. If set, `checker grade` skips any detected task whose matching files are byte-identical to the published version. `null` disables the check. See details [below](#skip_unchanged_tasks). |
 | `global_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once** per checker run, before any task pipeline. |
 | `tasks_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once per task**. Can be overridden in `.task.yml` or `.tasks.yml`. |
-| `report_pipeline` | `list[stage]` | ➖ | `[]` | Pipeline executed **once per task** only if `tasks_pipeline` succeeded. Can be overridden in `.task.yml` or `.tasks.yml`. |
+| `report_pipeline` | `list[stage]` | ➖ | `[]` | [Reporting stages](#reporting-stages) for each selected task. |
+| `report_after_failure` | `bool` | ➖ | `false` | Also evaluate reporting for `FAIL` verdicts. |
+
+### Reporting stages
+
+The checker uses the first `report_pipeline` defined by the task (`.task.yml` or `.tasks.yml`),
+group (`.group.yml`), or course (`.checker.yml`), in that order. Use `[]` to override inherited stages.
+
+A successful task pipeline gives `task.verdict` of `OK`. A failed task pipeline gives `FAIL`, and
+a global failure gives `FAIL` for every selected task. The [`fail` policy](#pipeline-stages) and
+partial scoring determine whether a stage error fails its pipeline. The checker evaluates reporting
+for `OK` by default.
+Set `testing.report_after_failure: true` to include `FAIL`. When score submission is disabled,
+the checker dry-runs reporting stages.
+
+Use `run_if` to select stages by verdict before their arguments are resolved. When reporting
+to Manytask, pass `verdict: ${{ task.verdict }}` and guard score expressions that read test outputs.
+See the [reporting plugin example](03_checker_plugins.md#report_score_manytask). The checker
+reports delivery errors separately from the grading verdict.
 
 ### `changes_detection`
 
@@ -382,6 +400,7 @@ Available only in `tasks_pipeline` and `report_pipeline` (not in `global_pipelin
 | `task.task_name` | `str` | Name of the current task (e.g. `"hello_world"`). |
 | `task.task_sub_path` | `str` | Relative path to the current task folder (e.g. `"1.FirstGroup/hello_world"`). |
 | `task.task_score_percent` | `float` | Deadline-adjusted score multiplier in `[0.0, 1.0]`. |
+| `task.verdict` | `str` | Initially `OK`. Set before [reporting](#reporting-stages). |
 
 #### `parameters`
 

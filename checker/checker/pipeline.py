@@ -6,6 +6,8 @@ from typing import Any, TypedDict
 
 import jinja2.nativetypes
 
+from checker.verdict import SubmissionVerdict
+
 from .configs import PipelineStageConfig
 from .configs.checker import TParamType
 from .exceptions import BadConfig, PluginExecutionFailed
@@ -70,6 +72,7 @@ class TaskPipelineVariables:
     task_name: str
     task_sub_path: str
     task_score_percent: float
+    verdict: SubmissionVerdict = SubmissionVerdict.OK
 
 
 PipelineContext = TypedDict(
