@@ -104,17 +104,44 @@ Manytask instance's RMS to accommodate a private repository on another host.
    files wholesale.
 4. Prepare task statements, reference solutions, student `.template` stubs, and
    public/private tests; register tasks in the `.manytask.yml` schedule. Use
-   `.task.yml` for one task or `.tasks.yml` for several tasks sharing a folder,
-   never both. Align the language/compiler, test pipeline, dependencies, deadlines
-   and scores.
+   one task config per folder. A `.task.yml` names a single task after the
+   folder. A `.tasks.yml` names one or more tasks and, in Checker 26.2.1, uses
+   `parameters.allow_change` to overlay only the listed student files onto the
+   private reference. Use this form when even a single-file submission should
+   run against trusted fixtures. Align the compiler, tests, deadlines and scores.
 5. Adapt `.checker.yml` (export, tests and score reporting), `.manytask.yml`
    (RMS, paths, schedule and UI), Dockerfiles and the selected provider's CI.
    Point task links to the intended assignment or student repository. Use
    small examples to check ambiguity in statements and known wrong solutions to
    check that tests catch the intended mistakes. For multi-task projects, test
    tasks individually with controlled dependencies and run the integrated flow
-   with the reference solutions. Derive dates, scores and late-credit rules in
-   student documentation from the final `.manytask.yml`.
+   with the reference solutions. In `.manytask.yml`, put each task's fields on
+   separate lines and check the total points, any grade thresholds, and the
+   deadline time zone. Derive student-facing dates, scores and late-credit
+   rules from that file.
+6. For a course based on supplied material, include the requested context and
+   citations in the task statements. Exclude private-only source material (such
+   as `input/`) from the assignment export. If grading does not use it, exclude
+   it from the private export and Docker build context too. Check the actual
+   export trees. Add a dedicated README section on updating from `upstream`
+   when the course uses that workflow. Say to pull those changes when the
+   instructors update the tasks.
+
+For C++ courses, start with the pinned Checker's built-in plugins. A working
+example is `manytask-courses/cpp/private-cpp`: read its `.checker.yml`,
+`bin-pow/.task.yml`, CMake target and Catch2 test together. Use a matching
+build type for the two plugins (for example, `Release` uses `build-release/`).
+Build the test target directly when it links the submission. For stdin/stdout
+tasks with a reusable Catch2 harness, configure and build the harness in the
+grading image if it is independent of student code. At grading time, use
+`cpp_build` for the submitted program's Ninja target and `cpp_run_tests` for
+the prebuilt Catch2 test that compares output against trusted fixtures. With
+`.tasks.yml` and `allow_change`, run both plugins in the task directory under
+`global.temp_dir`. That directory already contains the submitted files overlaid
+on the private reference. Add `copy_files` only if the build needs staging
+beyond that overlay. Reserve custom scripts for behavior the
+plugins do not cover. Grade a solution-only submission and a known wrong one
+against the private export.
 
 The example is a reference, not a requirement to copy every limitation. In
 particular, do not apply course-specific Lean fixes from another session to
