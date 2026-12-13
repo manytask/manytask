@@ -1344,6 +1344,20 @@ def test_edit_course_renders_access_table(app, mock_gitlab_oauth):
     assert soup.find(id="access-filter-clear") is not None
 
 
+@pytest.mark.parametrize(
+    ("status", "label"),
+    [(CourseStatus.CREATED, "Created"), (CourseStatus.HIDDEN, "Hidden"), (CourseStatus.FINISHED, "Finished")],
+)
+def test_edit_course_explains_closed_registration(
+    app: Flask, mock_course: Any, mock_gitlab_oauth: Any, status: CourseStatus, label: str
+) -> None:
+    mock_course.status = status
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+
+    assert f"Registration is closed because the course status is {label}." in soup.get_text(" ", strip=True)
+    assert soup.find("a", href=f"/{TEST_COURSE_NAME}/create_project") is None
+
+
 @pytest.mark.parametrize("members", ["empty", "already_admin", "eligible"])
 def test_edit_course_grants_admin_only_to_eligible_members(app: Any, mock_gitlab_oauth: Any, members: str) -> None:
     enrolled_user = replace(app.storage_api.stored_user, username="enrolled-student")
