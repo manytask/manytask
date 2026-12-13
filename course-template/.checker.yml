@@ -87,8 +87,9 @@ testing:
         timeout: ${{ parameters.timeout }}
         report_percentage: true
 
-  # GitLab grading reports passing tasks when the course token is available.
+  # GitLab grading reports both verdicts when the course token is available.
   # Set the course's /report endpoint before building the reference image.
+  report_after_failure: true
   report_pipeline:
     - name: "Report score to manytask"
       run: "report_score_manytask"
@@ -100,6 +101,8 @@ testing:
         # checker validate checks these arguments even when run_if skips reporting.
         username: ${{ (env.get("GITLAB_USER_LOGIN", "").strip() or "<reporting disabled>") | tojson }}
         task_name: ${{ task.task_name }}
+        # Older checker images only report successful tasks.
+        verdict: ${{ task.verdict | default("OK") }}
         # A passing task earns its configured points before deadline adjustments.
         score: null
         report_url: https://app.manytask.org/api/sandbox/report
