@@ -1344,6 +1344,17 @@ def test_edit_course_renders_access_table(app, mock_gitlab_oauth):
     assert soup.find(id="access-filter-clear") is not None
 
 
+@pytest.mark.parametrize("status", [CourseStatus.CREATED, CourseStatus.HIDDEN, CourseStatus.FINISHED])
+def test_edit_course_explains_closed_registration(
+    app: Flask, mock_course: Any, mock_gitlab_oauth: Any, status: CourseStatus
+) -> None:
+    mock_course.status = status
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+
+    assert f'Registration is closed because the course status is "{status.value}".' in soup.get_text(" ", strip=True)
+    assert soup.find("a", href=f"/{TEST_COURSE_NAME}/create_project") is None
+
+
 @pytest.mark.parametrize("members", ["empty", "already_admin", "eligible"])
 def test_edit_course_grants_admin_only_to_eligible_members(app: Any, mock_gitlab_oauth: Any, members: str) -> None:
     enrolled_user = replace(app.storage_api.stored_user, username="enrolled-student")
@@ -1516,6 +1527,39 @@ def test_enrollment_edit_link_permissions(
         assert (edit_link is not None) == can_edit
         if can_edit:
             assert edit_link.get_text(strip=True) == "Back to editing course"
+
+
+@pytest.mark.parametrize("closed_status", [CourseStatus.FINISHED, CourseStatus.HIDDEN])
+def test_course_registration_closes_for_new_members(
+    app: Flask, mock_course: Any, mock_gitlab_oauth: object, closed_status: CourseStatus
+) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    mock_course.token = TEST_TOKEN
+    registration_url = f"/{TEST_COURSE_NAME}/create_project"
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "check_user_on_course", return_value=False),
+        patch.object(app.storage_api, "sync_user_on_course") as sync_membership,
+        patch.object(app.rms_api, "create_project") as create_repo,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.get(registration_url)
+        assert response.status_code == HTTPStatus.OK
+        csrf_token = BeautifulSoup(response.data, "html.parser").find("input", {"name": "csrf_token"})["value"]
+        mock_course.status = closed_status
+
+        closed_page = client.get(registration_url, follow_redirects=True)
+        assert b"Registration is closed for this course." in closed_page.data
+        assert b"Join course" not in closed_page.data
+
+        for secret in (mock_course.registration_secret, mock_course.token):
+            response = client.post(registration_url, data={"csrf_token": csrf_token, "secret": secret})
+            assert response.status_code == HTTPStatus.FOUND
+            assert response.location == "/"
+
+    create_repo.assert_not_called()
+    sync_membership.assert_not_called()
 
 
 def test_create_project_renders_error_instead_of_500_when_rms_fails(app, mock_course, mock_gitlab_oauth):
