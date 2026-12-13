@@ -12,7 +12,7 @@
     <div class="d-flex flex-wrap gap-2 mb-4">
         {% if course.status.registration_closed %}
             <p class="alert alert-info mb-0 py-2">
-                Registration is closed because the course status is {{ course.status.value | capitalize }}.
+                Registration is closed because the course status is "{{ course.status.value }}".
             </p>
         {% else %}
             <a href="{{ url_for('course.create_project', course_name=course.course_name) }}" class="btn btn-outline-primary">Course registration</a>
