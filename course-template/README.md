@@ -102,9 +102,11 @@ repository created separately, add the course token as `MANYTASK_TOKEN` there.
 The grading job reads `report_pipeline` from the testenv image. Set
 `report_url` to `https://<manytask-host>/api/<course-name>/report` in the
 private `.checker.yml` before building the image. When GitLab provides the
-student login and `MANYTASK_TOKEN`, checker reports passing tasks to Manytask.
-Manytask applies the course's task points and deadline rules. A job that exposes
-this token to student-controlled code also gives that code access to course-level API operations.
+student login and `MANYTASK_TOKEN`, a checker that supports `report_after_failure`
+reports both verdicts to Manytask. The older checker pinned in `base.docker`
+reports successful tasks. Manytask applies points and deadline rules to successful reports.
+A job that exposes this token to student-controlled code also gives that code access to
+course-level API operations.
 
 The private pipeline builds images with **rootless BuildKit**. Registry authentication
 uses `DOCKER_AUTH_CONFIG` first, then `REGISTRY_USERNAME` / `REGISTRY_PASSWORD`, then
