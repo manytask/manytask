@@ -270,12 +270,14 @@ tasks:
       allow_change: ["add.py"]
   multiply:
     parameters:
-      allow_change: ["multiply.py"]
+      allow_change: ["multiply.py", "add.py"]
+      check_on_change: ["multiply.py"]
       timeout: 60
 ```
 
-Selecting only `add` uses the student's `add.py` and the reference `multiply.py`; selecting only
-`multiply` does the reverse. Selecting both overlays both student implementations into one workspace.
+Selecting `multiply` copies both student implementations into the workspace so it can call the
+student's `add`. Selecting only `add` copies the student's `add.py` and uses the reference
+`multiply.py`.
 Both tasks inherit common top-level settings. Here `add` uses a timeout of
 30 seconds and `multiply` uses 60 seconds. A `tasks` entry can override `parameters`,
 `task_pipeline` and `report_pipeline`. Set `allow_change` inside `parameters` to choose editable files. Parameters merge per key; pattern
@@ -290,8 +292,9 @@ Add `add` and `multiply` separately to `.manytask.yml`. Task names must be uniqu
 course, including names from flat `.task.yml` files. `checker check --task add` and branch-name
 selection address the logical task name; `task.task_sub_path` still points to `python/arithmetic`.
 With [`last_commit_changes`](../06_reference/02_checker_yml.md#changes_detection), changing only `add.py`
-selects `add`; a shared file listed by both tasks selects both. A task without a nonempty list
-keeps folder-based selection. The separate
+selects `add`, and changing only `multiply.py` selects `multiply`.
+[`check_on_change`](../06_reference/02_checker_yml.md#check_on_change) supplies the selection patterns
+for `multiply`. The `add` task uses its `allow_change` list as the default. The
 [`skip_unchanged_tasks`](../06_reference/02_checker_yml.md#skip_unchanged_tasks) check can then skip selected
 tasks whose solutions still match the published templates.
 
@@ -405,6 +408,7 @@ testing:
         timeout: ${{ parameters.timeout }}
         report_percentage: true
 
+  report_after_failure: true
   report_pipeline:
     - name: "Report score to manytask"
       run: "report_score_manytask"
@@ -412,14 +416,20 @@ testing:
         origin: "${{ global.temp_dir }}"
         username: ${{ env.GITLAB_USER_LOGIN }}
         task_name: ${{ task.task_name }}
-        score: ${{ outputs.private_tests.percentage }}
+        verdict: ${{ task.verdict }}
+        score: ${{ outputs.private_tests.percentage if task.verdict == "OK" else none }}
         report_url: https://app.manytask.org/api/course-name/report
         report_token: ${{ env.MANYTASK_TOKEN }}
         check_deadline: true
 ```
 
-`report_pipeline` runs only when `tasks_pipeline` succeeded, and only under `checker grade` — this
-is what pushes the score to Manytask, so it needs a `MANYTASK_TOKEN` CI variable. Replace
+By default, `checker grade` runs the configured `report_pipeline` after a successful task.
+To report both outcomes, pass `task.verdict` to the reporting stage and enable
+`testing.report_after_failure` as shown above. The score expression reads the test output only
+when the verdict is `OK`. Set `run_if` on any stages that should run for a particular verdict.
+If the global pipeline fails, every selected task has verdict `FAIL` for reporting. Manytask
+records each accepted `FAIL` report and preserves the student's grade.
+Provide the course token through the `MANYTASK_TOKEN` CI variable. Replace
 `course-name` in `report_url` with your course slug. The GitLab CI example reads the student's
 username from `GITLAB_USER_LOGIN`. For SourceCraft, configure the plugin to read the student's
 [user ID from `SOURCECRAFT_CALLER_ID`](../06_reference/03_checker_plugins.md#sourcecraft-score-reporting).

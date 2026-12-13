@@ -16,7 +16,7 @@ that affect integration and continue local task preparation in parallel.
 | `.manytask.yml` → `ui.task_url_template` | Check the URL with a real student. For tasks stored as Markdown in a shared group directory, use `https://sourcecraft.dev/<org>/<prefix>-$USER_NAME/browse/<task-root>/$GROUP_NAME/$TASK_NAME.md?rev=<branch>`, adjusted to the actual statement layout. Use the private student's URL or the public assignment URL according to the course design. |
 | `.checker.yml` | Use the assignment Git clone URL (`https://git.sourcecraft.dev/<org>/<public-repo>.git` for SourceCraft HTTPS), actual export branch and template mode. Remove provider-specific push options inherited from GitLab. Add `last_commit_changes` and `skip_unchanged_tasks: allow_change` when grading changed solutions. The grader gets the trusted configuration from the private reference. |
 | `.sourcecraft/ci.yaml` | Private verification, image build, export, config upload and shared grading. Use `MANYTASK_API_URL=https://<manytask-host>/api/<course-slug>` to derive `/update_config` and `/report`. |
-| `.sourcecraft.public/ci.yaml` | Source of the small dispatcher installed by the release job as `.sourcecraft/ci.yaml` in the assignment repository. Add student-facing `AGENTS.md` only if the course uses it. |
+| `.sourcecraft.public/ci.yaml` | Source of the small dispatcher installed by the release job as `.sourcecraft/ci.yaml` in the assignment repository. If requested, export a separate student-facing `AGENTS.md` that tutors with hints and debugging help. Use the Advent course as an example and install it after the export. |
 
 Use the actual `course-template/` for the shared course structure and its two
 SourceCraft CI files when available. If the checkout predates those files,
@@ -33,23 +33,26 @@ image and use the same release for local acceptance. Advent used 26.2.1, with
    Select or create a connection for the intended Yandex Cloud folder and
    service account. Copy the account ID from **Yandex Cloud settings** and
    `service_connection` plus `scope` from **CI/CD service connection usage**.
-   Use the generated scope. Advent used `org`, and repository connections can
-   use `repo`. Check that the connection covers the intended workflow refs.
+   Use the generated scope and check that the connection covers the workflow
+   refs. A repository connection can use `scope: repo` while the service
+   account has access to other repositories. Its IAM role bindings determine
+   that access.
    Declare it in `tokens:` and pass its `id_token` and `service_account_id` as
    `ID_TOKEN` and `YC_SA_ID` to `cr.yandex/sourcecraft/yc-iam:latest`. Read the
    IAM token from the cube's `outputs.IAM_TOKEN` in private jobs that need Git
    access. [Service connection setup](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/service-connections)
 2. In **Yandex Identity Hub → the organization that owns the SourceCraft
    repositories → Access bindings (Права доступа) → Service accounts**, look up
-   that exact ID. Check inherited and repository access first. To add a missing
-   binding, an authorized administrator uses **Assign roles (Назначить роли) →
-   Service accounts → Add role → Save**. The account needs to read student
-   submissions and push to the assignment export branch, including any branch
-   protection. Advent's connection was Active and the account had
-   `src.repositories.admin` on the cloud folder, yet both repositories returned
-   403 until the account was bound in the organization. The exact role assigned
-   there was unrecorded. Use the smallest role supported by the course's access
-   model. [Assign a role to a service account](https://yandex.cloud/en/docs/iam/operations/sa/assign-role-for-sa)
+   that exact ID. In **Security Deck → Access Analyzer**, check both the role
+   and its resource. A folder-scoped `src.repositories.*` binding does not
+   establish access to a SourceCraft repository. Check effective assignments
+   on the target repository and inherited project or organization roles. The
+   account needs read access to student repositories and read/write access to
+   the assignment export branch. Use `src.repositories.developer` for a normal
+   export branch and check protected-branch permissions separately. For an
+   authorized organization-wide grant, select the organization as the resource
+   in **Assign roles** and verify the binding there. It applies across the
+   organization's repositories. [Inspect access bindings](https://yandex.cloud/ru/docs/organization/operations/view-subject-access-bindings) · [Assign a role](https://yandex.cloud/en/docs/iam/operations/sa/assign-role-for-sa) · [SourceCraft roles](https://sourcecraft.dev/portal/docs/ru/sourcecraft/security/)
 3. In the organization open **Home → Registries → Docker registry → Connect
    repository**, then select the private repo. Check **Repository settings →
    Registries**. The build jobs need a worker with Docker and access to
@@ -64,6 +67,24 @@ image and use the same release for local acceptance. Advent used 26.2.1, with
    release job reads it for `/update_config`. Keep the token in the release job
    and, if enabled, isolated score reporting. The student dispatcher needs no
    course secret, IAM token or access to the private image. [SourceCraft secrets](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/secrets)
+
+## Route push events
+
+For an automatic release, explicitly select the release workflow and the
+private default branch. For example, with `main` as the default:
+
+```yaml
+on:
+  push:
+    - workflows: release
+      filter:
+        branches: [main]
+```
+
+SourceCraft defaults to push for all workflows when no triggers are declared.
+Keep shared `grade` and any manual diagnostics out of the private push workflow
+list. The exported dispatcher handles student pushes and supplies the grade
+inputs. [SourceCraft triggers](https://sourcecraft.dev/portal/docs/ru/sourcecraft/ci-cd-ref/on)
 
 ## Build and publish from trusted course revisions
 
@@ -168,18 +189,22 @@ image and use the same release for local acceptance. Advent used 26.2.1, with
    with reporting disabled to exercise the exported grading reference. Prepare
    `solved_student` from the assignment export and known working solutions. Use
    `--dry-run` to check wiring and a real local run to execute the tests.
-2. **Private CI and authorization.** In **Automations → CI/CD**, verify the
-   expected commit, successful build, image revision, and task image pull. If
-   IAM exchange fails with 401 `No matching federated credentials`, check the
+2. **Private CI and authorization.** In the repository's **CI/CD** run list,
+   find the expected commit and workflow. An `Active` configuration card
+   only confirms that SourceCraft has a CI definition. Verify the build's
+   image revision and the subsequent image pull. A failure before a private
+   task starts points to its image reference, registry attachment or pull
+   authorization.
+   If IAM exchange fails with 401 `No matching federated credentials`, check the
    generated connection scope, service-account ID, federation and allowed refs.
-   If `GET https://api.sourcecraft.tech/user` returns 200 but Git and the
-   repository API return 403, check the exact account's organization binding and
-   repository access. Compare authenticated `git ls-remote` as used by deploy,
-   isolated Git credentials, smart HTTP, and repository API when diagnosing
-   discrepancies. Log needed IDs and status codes only. An absent branch differs
-   from access denied. Verify write access with an authorized push to the
-   export branch. A failure before a private task starts points to image reference,
-   registry attachment or image pull authorization. [Run a workflow manually](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/run-workflow-manually)
+   For a 403 at `git clone`, use the template's `diagnose-auth` workflow if
+   available. Check `git ls-remote` against the exact assignment HTTPS URL
+   using the same IAM token and credential setup as deploy. A developer's
+   SSH clone only checks the repository path and their own access. Use
+   `GET https://api.sourcecraft.tech/user` with that IAM token if the CI identity
+   is unclear. Check that the expected branch exists once the repository is
+   readable. Log needed IDs and status codes only. Verify write access with
+   the next authorized export push. [Run a workflow manually](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/run-workflow-manually)
 3. **Published assignment and course.** Verify that the expected assignment
    revision includes the dispatcher and released tasks, and that Manytask shows
    the applied configuration. Onboarding should cover **My Repo**, the invitation
@@ -189,7 +214,8 @@ image and use the same release for local acceptance. Advent used 26.2.1, with
    `--allow-unrelated-histories` only for that initial merge when necessary.
 4. **Student acceptance.** With an authorized test student on an open task,
    enroll, accept the organization invitation if required, open the personal
-   repository and task link, and push a known solution. Verify the private grade
+   repository and task link. Commit only files allowed by `allow_change` when
+   pushing a known solution to that test student's repository. Verify the private grade
    was invoked for that commit and the student can download `output.txt` in **CI/CD**.
    If reporting is enabled, verify the expected task score in Manytask. Also check that an upstream
    sync of unchanged stubs awards no score. Use an open test course if production

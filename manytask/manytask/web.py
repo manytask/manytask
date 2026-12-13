@@ -482,6 +482,10 @@ def create_project(course_name: str) -> ResponseReturnValue:
     if existing_enrollment_redirect is not None:
         return existing_enrollment_redirect
 
+    if course.status.registration_closed:
+        flash("Registration is closed for this course.", "course_registration_closed")
+        abort(redirect(url_for("root.index")))
+
     def render_create_project(error_message: str | None = None) -> str:
         return render_template(
             "create_project.html",
@@ -915,6 +919,11 @@ def edit_course(course_name: str) -> ResponseReturnValue:
         course=course,
         eligible_course_admins=eligible_course_admins,
         rms=app.app_config.rms,
+        ci_repo_host=(
+            f"{app.app_config.sourcecraft_url.rstrip('/')}/{app.app_config.sourcecraft_org_slug}"
+            if app.app_config.rms == "sourcecraft"
+            else app.app_config.gitlab_oauth_url
+        ),
     )
 
 
