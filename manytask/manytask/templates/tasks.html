@@ -161,7 +161,8 @@
                     {% endif %}
 
                     <div class="mt-task-card rounded {{ task_tag }}" style="position: relative">
-                        <a href="{{ task_link }}" class="d-flex flex-column align-items-center justify-content-center">
+                        <a href="{{ task_link }}" target="_blank" rel="noopener"
+                           class="d-flex flex-column align-items-center justify-content-center">
                             <span class="fs-5 mt-card__name">{{ task.name }}</span>
                             <span class="fs-1 fw-bold score">{{ scores.get(task.name, '0') }}/{{ task.score }}</span>
                             {#                        {% if not group.hw and demand_multipliers.get(task.name, '-') != '-' and scores.get(task.name, '-') == '-' %}#}

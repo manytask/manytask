@@ -2,7 +2,6 @@ import logging
 import re
 import secrets
 from http import HTTPStatus
-from urllib.parse import urlparse
 
 import gitlab
 from authlib.integrations.flask_client import OAuth
@@ -287,6 +286,8 @@ def course_page(course_name: str) -> ResponseReturnValue:
 
 @root_bp.route("/signup", methods=["GET", "POST"])
 def signup() -> ResponseReturnValue:
+    if request.method == "POST":
+        logger.info("signup requested by user=%s", sanitize_log_data(session.get("manytask", {}).get("username")))
     app: CustomFlask = current_app  # type: ignore
 
     if app.app_config.disable_signup:
@@ -365,6 +366,11 @@ def signup() -> ResponseReturnValue:
 
 @root_bp.route("/signup_finish", methods=["GET", "POST"])
 def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
+    logger.info(
+        "signup_finish requested method=%s by user=%s",
+        sanitize_log_data(request.method),
+        sanitize_log_data(session.get("manytask", {}).get("username")),
+    )
     app: CustomFlask = current_app  # type: ignore
 
     if not valid_auth_session(session):
@@ -465,12 +471,20 @@ def signup_finish() -> ResponseReturnValue:  # noqa: PLR0911
 @requires_ready
 @requires_auth
 def create_project(course_name: str) -> ResponseReturnValue:
+    if request.method == "POST":
+        logger.info(
+            "create_project requested by user=%s", sanitize_log_data(session.get("manytask", {}).get("username"))
+        )
     app: CustomFlask = current_app  # type: ignore
     course: Course = app.storage_api.get_course(course_name)  # type: ignore
 
     existing_enrollment_redirect = _redirect_existing_enrollment(app, course)
     if existing_enrollment_redirect is not None:
         return existing_enrollment_redirect
+
+    if course.status.registration_closed:
+        flash("Registration is closed for this course.", "course_registration_closed")
+        abort(redirect(url_for("root.index")))
 
     def render_create_project(error_message: str | None = None) -> str:
         return render_template(
@@ -494,8 +508,9 @@ def create_project(course_name: str) -> ResponseReturnValue:
     # Set user to be course admin if they provided course token as a secret
 
     is_course_admin: bool = secrets.compare_digest(request.form["secret"].encode("utf-8"), course.token.encode("utf-8"))
-    if not is_course_admin and not secrets.compare_digest(request.form["secret"].encode("utf-8"),
-                                                            course.registration_secret.encode("utf-8")):
+    if not is_course_admin and not secrets.compare_digest(
+        request.form["secret"].encode("utf-8"), course.registration_secret.encode("utf-8")
+    ):
         return render_create_project("Invalid secret")
 
     error_message = _create_student_project(app, course)
@@ -665,6 +680,9 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
     app: CustomFlask = current_app  # type: ignore
 
     if request.method == "POST":
+        logger.info(
+            "create_course requested by user=%s", sanitize_log_data(session.get("manytask", {}).get("username"))
+        )
         try:
             validate_csrf(request.form.get("csrf_token"))
         except ValidationError as e:
@@ -759,7 +777,9 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
         course_token = request.form["token"]
         try:
             logger.info(
-                "Creating GitLab course group: %s (full path: %s)", gitlab_course_group, gitlab_course_group_full_path
+                "Creating GitLab course group: %s (full path: %s)",
+                sanitize_log_data(gitlab_course_group),
+                sanitize_log_data(gitlab_course_group_full_path),
             )
             course_group_id = app.rms_api.create_course_group(
                 parent_group_id=namespace.gitlab_group_id if namespace else None,
@@ -768,11 +788,11 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             )
             logger.info("Created course group with id=%s", course_group_id)
 
-            logger.info("Creating public repo: %s", gitlab_course_public_repo)
+            logger.info("Creating public repo: %s", sanitize_log_data(gitlab_course_public_repo))
             app.rms_api.create_public_repo(gitlab_course_group_full_path, gitlab_course_public_repo)
             logger.info("Created public repo")
 
-            logger.info("Creating students group: %s", gitlab_course_students_group)
+            logger.info("Creating students group: %s", sanitize_log_data(gitlab_course_students_group))
             app.rms_api.create_students_group(gitlab_course_students_group, parent_group_id=course_group_id)
             logger.info("Created students group")
 
@@ -847,6 +867,8 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
 @instance_admin_bp.route("/courses/<course_name>/edit", methods=["GET", "POST"])
 @requires_course_admin
 def edit_course(course_name: str) -> ResponseReturnValue:
+    if request.method == "POST":
+        logger.info("edit_course requested by user=%s", sanitize_log_data(session.get("manytask", {}).get("username")))
     app: CustomFlask = current_app  # type: ignore
     course = app.storage_api.get_course(course_name)
 
@@ -897,6 +919,11 @@ def edit_course(course_name: str) -> ResponseReturnValue:
         course=course,
         eligible_course_admins=eligible_course_admins,
         rms=app.app_config.rms,
+        ci_repo_host=(
+            f"{app.app_config.sourcecraft_url.rstrip('/')}/{app.app_config.sourcecraft_org_slug}"
+            if app.app_config.rms == "sourcecraft"
+            else app.app_config.gitlab_oauth_url
+        ),
     )
 
 
@@ -904,12 +931,19 @@ def edit_course(course_name: str) -> ResponseReturnValue:
 @requires_course_admin
 def delete_course(course_name: str) -> ResponseReturnValue:
     app: CustomFlask = current_app  # type: ignore
+    logger.info(
+        "Course deletion requested course=%s by user=%s",
+        sanitize_log_data(course_name),
+        sanitize_log_data(session.get("manytask", {}).get("username")),
+    )
     try:
         validate_csrf(request.form.get("csrf_token"))
     except ValidationError:
+        logger.warning("Course deletion rejected course=%s: CSRF validation failed", sanitize_log_data(course_name))
         return {"error": "CSRF validation failed"}, HTTPStatus.BAD_REQUEST
 
     if request.form.get("confirmation_name") != course_name:
+        logger.warning("Course deletion rejected course=%s: name does not match", sanitize_log_data(course_name))
         return {
             "error": "Course name does not match. Type the exact course name to confirm deletion."
         }, HTTPStatus.BAD_REQUEST
@@ -918,6 +952,7 @@ def delete_course(course_name: str) -> ResponseReturnValue:
         if not app.storage_api.delete_course(course_name):
             return {"error": "Course not found."}, HTTPStatus.NOT_FOUND
     except CourseNotEmptyError as e:
+        logger.warning("Course deletion rejected course=%s: users are registered", sanitize_log_data(course_name))
         return {"error": str(e)}, HTTPStatus.CONFLICT
 
     logger.info(
@@ -964,29 +999,13 @@ def instance_admin_panel() -> ResponseReturnValue:
 
     users = app.storage_api.get_all_users()
 
-    namespaces = app.storage_api.get_all_namespaces()
-    namespaces_data = []
-    for namespace in namespaces:
-        users_count = len(app.storage_api.get_namespace_users(namespace.id))
-        namespaces_data.append(
-            {
-                "id": namespace.id,
-                "name": namespace.name,
-                "slug": namespace.slug,
-                "description": namespace.description or "",
-                "gitlab_group_id": namespace.gitlab_group_id,
-                "users_count": users_count,
-            }
-        )
-
-    return render_template(
-        "instance_admin_panel.html", courses=get_courses(app), users=users, namespaces=namespaces_data
-    )
+    return render_template("instance_admin_panel.html", users=users)
 
 
 @root_bp.route("/update_profile", methods=["POST"])
 @requires_auth
 def update_profile() -> ResponseReturnValue:
+    logger.info("Profile update requested by user=%s", sanitize_log_data(session.get("manytask", {}).get("username")))
     app: CustomFlask = current_app  # type: ignore
 
     request_username = request.form.get("username", None)
@@ -1016,13 +1035,17 @@ def update_profile() -> ResponseReturnValue:
     app.storage_api.update_user_profile(target_user.username, new_first_name, new_last_name)
     logger.info("Successfully updated profile for user: %s", sanitize_log_data(request_username))
 
-    referrer = request.referrer
-    if referrer:
-        referrer_url = urlparse(referrer)
-        current_url = urlparse(request.host_url)
+    return_to = request.form.get("return_to")
+    if return_to == "instance_admin.instance_admin_panel":
+        return redirect(url_for("instance_admin.instance_admin_panel"))
 
-        if referrer_url.netloc == current_url.netloc and referrer_url.scheme in ("http", "https"):
-            return redirect(referrer)
+    return_course = request.form.get("return_course", "")
+    # Course names must occupy a single path segment in the generated URL.
+    if return_course and return_course not in {".", ".."} and "/" not in return_course and "\\" not in return_course:
+        if return_to == "course.course_page":
+            return redirect(url_for("course.course_page", course_name=return_course))
+        if return_to == "course.show_database":
+            return redirect(url_for("course.show_database", course_name=return_course))
 
     return redirect(url_for("root.index"))
 

@@ -1,0 +1,36 @@
+on:
+  push:
+    - workflows: grade
+
+workflows:
+  grade:
+    settings:
+      max_cube_duration: 20m
+    tasks:
+      - name: grade
+        cubes:
+          - name: submission
+            image: alpine:3.20
+            script:
+              - |
+                set -eu
+                apk add --no-cache jq
+                values=$(jq -cn \
+                  --arg CLONE_URL "$SOURCECRAFT_REPO_URL" \
+                  --arg REF_NAME "$SOURCECRAFT_COMMIT_REF_NAME" \
+                  --arg COMMIT_SHA "$SOURCECRAFT_COMMIT_SHA" \
+                  --arg BASE_SHA "${SOURCECRAFT_BASE_SHA:-0000000000000000000000000000000000000000}" \
+                  '$ARGS.named | to_entries | map({name: .key, value: .value})')
+                printf 'WORKFLOW_VALUES=%s\n' "$values" >> "$SOURCECRAFT_ENV"
+          - name: grade
+            image: cr.yandex/sourcecraft/cubes/shared-workflows:latest
+            env:
+              ORG_SLUG: your-org
+              REPO_SLUG: your-course-private
+              WORKFLOW_NAME: grade
+              TASK_NAME: grade
+              CUBE_NAME: grade
+              ARTIFACT_LOCAL_PATH: output.txt
+            artifacts:
+              paths:
+                - artifacts/output

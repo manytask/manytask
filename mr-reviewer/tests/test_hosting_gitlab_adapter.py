@@ -189,7 +189,8 @@ class TestGetChanges:
         changes = asyncio.run(gitlab_adapter.get_changes(self._mr()))
 
         assert len(changes) == 2
-        assert changes[0].old_path == "src/main.py"
+        assert changes[0].old_path == changes[0].new_path == "src/main.py"
+        assert changes[0].diff == "@@ -1 +1 @@\n-old\n+new\n"
         assert changes[1].renamed_file is True
 
     def test_empty_diff(
