@@ -6,6 +6,8 @@ from typing import Any, TypedDict
 
 import jinja2.nativetypes
 
+from checker.verdict import SubmissionVerdict
+
 from .configs import PipelineStageConfig
 from .configs.checker import TParamType
 from .exceptions import BadConfig, PluginExecutionFailed
@@ -70,6 +72,7 @@ class TaskPipelineVariables:
     task_name: str
     task_sub_path: str
     task_score_percent: float
+    verdict: SubmissionVerdict = SubmissionVerdict.OK
 
 
 PipelineContext = TypedDict(
@@ -300,11 +303,9 @@ class PipelineRunner:
         skip_the_rest = False
 
         for pipeline_stage in self.pipeline:
-            # resolve placeholders in arguments
-            resolved_args = self.parameters_resolver.resolve(pipeline_stage.args, context=context)
             resolved_run_if = (
                 self.parameters_resolver.resolve(pipeline_stage.run_if, context=context)
-                if pipeline_stage.run_if is not None
+                if not skip_the_rest and pipeline_stage.run_if is not None
                 else None
             )
 
@@ -313,8 +314,6 @@ class PipelineRunner:
                 continue
 
             print_info(f'--> Running "{pipeline_stage.name}" stage:', color="orange")
-            if self.verbose:
-                self._print_verbose_stage_info(pipeline_stage, resolved_run_if, resolved_args)
 
             # skip the rest of stages if failed before
             if skip_the_rest:
@@ -327,6 +326,10 @@ class PipelineRunner:
                 print_info(f"skipped! (run_if={resolved_run_if})", color="blue")
                 pipeline_stage_results.append(self._create_skipped_result(pipeline_stage.name))
                 continue
+
+            resolved_args = self.parameters_resolver.resolve(pipeline_stage.args, context=context)
+            if self.verbose:
+                self._print_verbose_stage_info(pipeline_stage, resolved_run_if, resolved_args)
 
             # skip if dry run
             if dry_run:
