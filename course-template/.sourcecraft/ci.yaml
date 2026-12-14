@@ -1,5 +1,11 @@
 # Configure these sample values before running the private workflows.
-# Run release manually from the default branch. The public dispatcher runs on push.
+# Keep the push filter in sync with COURSE_BRANCH. Manual release is also available.
+on:
+  push:
+    - workflows: release
+      filter:
+        branches: [main]
+
 env:
   COURSE_ORG_URL: https://git.sourcecraft.dev/your-org
   PUBLIC_REPO_SLUG: your-course-public
@@ -78,6 +84,12 @@ cubes:
         rm -f "$target/.gitlab-ci.yml"
         mkdir -p "$target/.sourcecraft"
         cp .sourcecraft.public/ci.yaml "$target/.sourcecraft/ci.yaml"
+        cp .sourcecraft.public/README.md "$target/README.md"
+        if [ -f .sourcecraft.public/AGENTS.md ]; then
+          cp .sourcecraft.public/AGENTS.md "$target/AGENTS.md"
+        else
+          rm -f "$target/AGENTS.md"
+        fi
         git -C "$target" add -A
         if git -C "$target" diff --cached --quiet; then
           echo 'Assignments are already up to date'
