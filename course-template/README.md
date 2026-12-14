@@ -189,6 +189,19 @@ Ask a Manytask admin to register your course, providing:
    score, submission time, and the course's `/report` URL to that process and
    keep the token there.
 
+### Student instructions in the assignment repository
+
+Edit [the student README](.sourcecraft.public/README.md) to use your first
+assignment and its public test command. The SourceCraft release installs this
+guide as the assignment repository's root `README.md`. Teachers use the
+root README of the private repository for setup.
+
+To include instructions for an AI tutor, copy
+[`AGENTS.md.example`](.sourcecraft.public/AGENTS.md.example) to
+`.sourcecraft.public/AGENTS.md`, adapt it to your teaching policy and commit
+it to the private repository. The next release installs it as `AGENTS.md`
+in the assignment repository.
+
 [Service connections](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/service-connections) ·
 [Registry connection](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/connect-registry) ·
 [Shared workflows](https://sourcecraft.dev/portal/docs/ru/sourcecraft/concepts/public-workflows)
