@@ -12,6 +12,7 @@ from alembic.script import ScriptDirectory
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UniqueViolation
 from pydantic import AnyUrl
 from sqlalchemy import Row, Select, and_, create_engine, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
@@ -45,6 +46,13 @@ from .models import (
     TaskGroup,
     User,
     UserOnCourse,
+)
+from .submission_contract import (
+    ProviderPush,
+    RunRegistration,
+    SubmissionConflict,
+    SubmissionReceipt,
+    SubmissionScopeError,
 )
 from .utils.generic import calculate_percent
 from .verdict import SubmissionVerdict
@@ -633,6 +641,79 @@ class DataBaseApi(StorageApi):
         grade.last_submit_date = datetime.now(timezone.utc)
         return new_score
 
+    def register_submission_push(self, push: ProviderPush) -> int:
+        """Register trusted provider metadata against the existing course enrollment."""
+        with self._session_create() as session, session.begin():
+            course = self._get(session, models.Course, name=push.course_name)
+            if course.status == CourseStatus.FINISHED:
+                raise SubmissionScopeError("The course is finished")
+            user = self._get(session, models.User, rms_id=push.rms_user_id)
+            enrollment = self._get_user_on_course(session, user.username, course, for_update=True)
+            values = {
+                "provider": push.provider,
+                "event_id": push.event_id,
+                "repository_id": push.repository_id,
+                "revision_sha": push.revision_sha,
+                "before_sha": push.before_sha,
+                "user_on_course_id": enrollment.id,
+            }
+            statement = (
+                insert(models.SubmissionPush)
+                .values(**values)
+                .on_conflict_do_nothing(constraint="uq_submission_pushes_provider_event")
+            )
+            session.execute(statement)
+            record = (
+                session.query(models.SubmissionPush).filter_by(provider=push.provider, event_id=push.event_id).one()
+            )
+            if any(getattr(record, field) != value for field, value in values.items()):
+                raise SubmissionConflict("Provider push key already identifies a different push")
+            return record.id
+
+    def start_submission_run(self, push_id: int, registration: RunRegistration) -> int:
+        """Reserve the set of tasks once per CI run, independent of delivery retries."""
+        with self._session_create() as session, session.begin():
+            push = session.query(models.SubmissionPush).filter_by(id=push_id).with_for_update().one()
+            values = asdict(registration)
+            values["tasks"] = list(registration.tasks)
+            run = (
+                session.query(models.SubmissionRun)
+                .filter_by(push_id=push.id, provider_run_id=registration.provider_run_id)
+                .one_or_none()
+            )
+            if run is None:
+                run = models.SubmissionRun(push_id=push.id, **values)
+                session.add(run)
+                session.flush()
+            elif any(getattr(run, field) != value for field, value in values.items()):
+                raise SubmissionConflict("Provider run key already identifies a different run")
+            return run.id
+
+    @staticmethod
+    def _find_submission_retry(
+        session: Session, enrollment_id: int, task: models.Task, submission: SubmissionReport
+    ) -> SubmissionReceipt | None:
+        if submission.run_id is None:
+            return None
+        run = session.scalar(
+            select(models.SubmissionRun)
+            .join(models.SubmissionPush, models.SubmissionRun.push_id == models.SubmissionPush.id)
+            .where(
+                models.SubmissionRun.id == submission.run_id, models.SubmissionPush.user_on_course_id == enrollment_id
+            )
+        )
+        if run is None or task.name not in run.tasks:
+            raise SubmissionScopeError("The run does not accept results for this enrollment and task")
+        previous = session.scalar(select(models.Submission).filter_by(run_id=run.id, task_id=task.id))
+        if previous is None:
+            return None
+        if previous.verdict != submission.verdict.value or previous.score != submission.score:
+            raise SubmissionConflict("A different result was already accepted for this run and task")
+        assert previous.response_score is not None
+        return SubmissionReceipt(
+            previous.response_score, previous.submit_time, SubmissionVerdict(previous.verdict), inserted=False
+        )
+
     def store_submission(
         self,
         course_name: str,
@@ -640,7 +721,7 @@ class DataBaseApi(StorageApi):
         task_name: str,
         submission: SubmissionReport,
         update_fn: Callable[..., Any] | None = None,
-    ) -> int:
+    ) -> SubmissionReceipt:
         """Keep every attempt; only OK can update Grade, in the same transaction.
 
         Membership must already exist. Task lookup is scoped to that course.
@@ -650,6 +731,9 @@ class DataBaseApi(StorageApi):
                 course = self._get(session, models.Course, name=course_name)
                 user_on_course = self._get_user_on_course(session, username, course, for_update=True)
                 task = self._get_task_by_name_and_course_id(session, task_name, course.id)
+                retry = self._find_submission_retry(session, user_on_course.id, task, submission)
+                if retry is not None:
+                    return retry
                 if submission.verdict is SubmissionVerdict.OK:
                     if update_fn is None:
                         raise ValueError("OK submissions require a score update function")
@@ -670,6 +754,8 @@ class DataBaseApi(StorageApi):
                         score=submission.score,
                         applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
                         submit_time=submission.submit_time,
+                        run_id=submission.run_id,
+                        response_score=final_score if submission.run_id is not None else None,
                     )
                 )
                 session.commit()
@@ -680,7 +766,7 @@ class DataBaseApi(StorageApi):
                     task_name,
                     submission.verdict,
                 )
-                return final_score
+                return SubmissionReceipt(final_score, submission.submit_time, submission.verdict)
             except Exception:
                 session.rollback()
                 raise

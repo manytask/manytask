@@ -1,6 +1,6 @@
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from importlib import import_module
@@ -58,6 +58,7 @@ from manytask.models import (
     UserOnNamespace,
     UserOnNamespaceRole,
 )
+from manytask.submission_contract import ProviderPush, RunRegistration, SubmissionConflict
 from manytask.utils.flask import get_courses
 from manytask.verdict import SubmissionVerdict
 from manytask.web import course_bp, instance_admin_bp
@@ -938,7 +939,12 @@ def submission_app(db_api_with_initialized_first_course: DataBaseApi, session: S
 
 
 def _post_submission(
-    app: Any, *, verdict: str | None = "OK", score: str | None = None, task_name: str = "task_0_0"
+    app: Any,
+    *,
+    verdict: str | None = "OK",
+    score: str | None = None,
+    task_name: str = "task_0_0",
+    run_id: int | None = None,
 ) -> Response:
     course = app.storage_api.get_course(FIRST_COURSE_NAME)
     data = {
@@ -947,6 +953,8 @@ def _post_submission(
         "check_deadline": "False",
         "submit_time": "2026-11-15 10:20:30+0530",
     }
+    if run_id is not None:
+        data.update(contract_version="1", run_id=str(run_id))
     if verdict is not None:
         data["verdict"] = verdict
     if score is not None:
@@ -1092,7 +1100,7 @@ def test_submission_migration_preserves_existing_grades(submission_app: Any, ses
         assert session.query(Grade).one().score == old_score
         migration.upgrade()
         assert inspect(session.connection()).has_table("submissions")
-        assert session.query(Submission).count() == 0
+        assert session.query(Submission.id).count() == 0
         assert session.query(Grade).one().score == old_score
 
 
@@ -2657,3 +2665,38 @@ def test_store_zero_score_does_not_mark_large_task_solved(db_api_with_initialize
 
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_5_0", _set_value(1))
     assert db_api.get_solved_tasks(FIRST_COURSE_NAME, TEST_USERNAME) == {"task_5_0"}
+
+
+def test_versioned_report_deduplication_and_run_scope(submission_app: Any, session: Session) -> None:
+    first_score, manual_score, next_score = 50, 65, 80
+    expected_attempts = 2
+    db_api = submission_app.storage_api
+    rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
+    push = ProviderPush("gitlab", "event-abc", "repo-1", "a" * 40, "b" * 40, FIRST_COURSE_NAME, rms_id)
+    push_id = db_api.register_submission_push(push)
+    assert db_api.register_submission_push(push) == push_id
+    with pytest.raises(SubmissionConflict):
+        db_api.register_submission_push(replace(push, repository_id="repo-2"))
+
+    registration = RunRegistration("pipeline-job-1", ("task_0_0",), "config-1", "0.5")
+    run_id = db_api.start_submission_run(push_id, registration)
+    assert db_api.start_submission_run(push_id, registration) == run_id
+    rejected = _post_submission(submission_app, score=str(first_score), run_id=run_id, task_name="task_0_1")
+    assert rejected.status_code == HTTPStatus.FORBIDDEN
+    accepted = _post_submission(submission_app, score=str(first_score), run_id=run_id)
+    assert accepted.status_code == HTTPStatus.OK
+    assert accepted.json["score"] == first_score
+
+    db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: manual_score)
+    retried = _post_submission(submission_app, score=str(first_score), run_id=run_id)
+    assert retried.json["score"] == first_score
+    session.expire_all()
+    assert session.query(Grade).one().score == manual_score
+    assert session.query(Submission).count() == 1
+    assert _post_submission(submission_app, score="51", run_id=run_id).status_code == HTTPStatus.CONFLICT
+
+    rerun_id = db_api.start_submission_run(push_id, replace(registration, provider_run_id="pipeline-job-2"))
+    response = _post_submission(submission_app, score=str(next_score), run_id=rerun_id)
+    assert response.status_code == HTTPStatus.OK
+    assert response.json["score"] == next_score
+    assert session.query(Submission).count() == expected_attempts

@@ -19,6 +19,7 @@ from manytask.course import ProtectedBranchSettings
 from manytask.database import DataBaseApi
 from manytask.mock_auth import MockAuthApi
 from manytask.mock_rms import MockRmsApi
+from manytask.submission_contract import SubmissionReceipt
 from manytask.web import course_bp, root_bp
 from tests.constants import (
     GITLAB_BASE_URL,
@@ -123,14 +124,14 @@ def mock_storage_api(mock_course, mock_task, mock_group):  # noqa: C901
             task_name: str,
             submission: SubmissionReport,
             update_fn: Callable[..., Any] | None = None,
-        ) -> int:
+        ) -> SubmissionReceipt:
             if submission.verdict == "OK":
                 assert update_fn is not None
                 score = self.store_score(course_name, username, task_name, update_fn)
             else:
                 score = self.scores.get(f"{username}_{task_name}", 0)
             self.submissions.append(submission)
-            return score
+            return SubmissionReceipt(score, submission.submit_time, submission.verdict)
 
         @staticmethod
         def get_scores(_course_name, _username):
