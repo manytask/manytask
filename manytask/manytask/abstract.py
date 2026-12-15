@@ -7,7 +7,14 @@ from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
-from .submission_contract import ProviderPush, RunRegistration, SubmissionReceipt
+from .submission_contract import (
+    ArchiveObject,
+    ArchiveState,
+    ProviderPush,
+    RunRegistration,
+    SubmissionArchive,
+    SubmissionReceipt,
+)
 from .verdict import SubmissionVerdict
 
 
@@ -211,6 +218,14 @@ class StorageApi(ABC):
 
     @abstractmethod
     def start_submission_run(self, push_id: int, registration: RunRegistration) -> int: ...
+
+    @abstractmethod
+    def get_submission_archive(self, push_id: int) -> SubmissionArchive: ...
+
+    @abstractmethod
+    def store_submission_archive(
+        self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
+    ) -> SubmissionArchive: ...
 
     @abstractmethod
     def create_course(

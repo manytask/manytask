@@ -48,8 +48,11 @@ from .models import (
     UserOnCourse,
 )
 from .submission_contract import (
+    ArchiveObject,
+    ArchiveState,
     ProviderPush,
     RunRegistration,
+    SubmissionArchive,
     SubmissionConflict,
     SubmissionReceipt,
     SubmissionScopeError,
@@ -669,6 +672,39 @@ class DataBaseApi(StorageApi):
             if any(getattr(record, field) != value for field, value in values.items()):
                 raise SubmissionConflict("Provider push key already identifies a different push")
             return record.id
+
+    @staticmethod
+    def _submission_archive(push: models.SubmissionPush) -> SubmissionArchive:
+        archive = None
+        state = ArchiveState(push.archive_state)
+        if state is ArchiveState.READY:
+            assert push.archive_key and push.archive_sha256 and push.archive_size and push.archive_manifest
+            archive = ArchiveObject(push.archive_key, push.archive_sha256, push.archive_size, push.archive_manifest)
+        return SubmissionArchive(push.id, push.revision_sha, state, archive)
+
+    def get_submission_archive(self, push_id: int) -> SubmissionArchive:
+        with self._session_create() as session:
+            return self._submission_archive(self._get(session, models.SubmissionPush, id=push_id))
+
+    def store_submission_archive(
+        self, push_id: int, state: ArchiveState, archive: ArchiveObject | None = None
+    ) -> SubmissionArchive:
+        if (state is ArchiveState.READY) != (archive is not None):
+            raise ValueError("A ready snapshot requires verified archive metadata")
+        with self._session_create() as session, session.begin():
+            push = session.query(models.SubmissionPush).filter_by(id=push_id).with_for_update().one()
+            if push.archive_state == ArchiveState.READY:
+                existing = self._submission_archive(push)
+                if archive is not None and archive != existing.object:
+                    raise SubmissionConflict("The push already has a different archive")
+                return existing
+            push.archive_state = state
+            if archive is not None:
+                push.archive_key = archive.key
+                push.archive_sha256 = archive.sha256
+                push.archive_size = archive.size
+                push.archive_manifest = archive.manifest
+            return self._submission_archive(push)
 
     def start_submission_run(self, push_id: int, registration: RunRegistration) -> int:
         """Reserve the set of tasks once per CI run, independent of delivery retries."""

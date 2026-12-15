@@ -28,3 +28,10 @@ Version 1 reports add the form fields `contract_version=1` and `run_id`. The ID 
 registered by the trusted provider adapter. Each push and rerun has its own identity.
 A repeat of the same result for a run and task returns the original score and submission time.
 Conflicting results return HTTP 409. Legacy forms omit both fields and create a row for each accepted report.
+
+An optional private S3-compatible snapshot archive uses `MANYTASK_SUBMISSION_ARCHIVE_BUCKET` and an
+optional HTTPS `MANYTASK_SUBMISSION_ARCHIVE_ENDPOINT`. Use a private bucket with public access blocked
+and use the AWS SDK credential chain for the app's restricted read/write identity.
+Each push has its own archive state. The app verifies stored bytes against the SHA-256 digest
+before marking a snapshot ready. Missing revisions, oversized snapshots and unverified uploads
+remain visible to operators for retry.
