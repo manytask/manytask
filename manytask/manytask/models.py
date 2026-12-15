@@ -4,7 +4,18 @@ import re
 from datetime import datetime
 from typing import Any, List, Optional
 
-from sqlalchemy import JSON, BigInteger, DateTime, Enum, ForeignKey, Index, MetaData, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    MetaData,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, DynamicMapped, Mapped, mapped_column, relationship, validates
 from sqlalchemy.types import TypeDecorator
@@ -403,6 +414,12 @@ class SubmissionPush(Base):
     revision_sha: Mapped[str]
     before_sha: Mapped[str | None]
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    archive_state: Mapped[str] = mapped_column(server_default="pending")
+    archive_key: Mapped[str | None]
+    archive_sha256: Mapped[str | None]
+    archive_size: Mapped[int | None]
+    archive_manifest: Mapped[bytes | None] = mapped_column(LargeBinary)
 
     __table_args__ = (UniqueConstraint("provider", "event_id", name="uq_submission_pushes_provider_event"),)
 

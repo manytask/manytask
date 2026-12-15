@@ -6,7 +6,7 @@ from http import HTTPStatus
 from importlib import import_module
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -58,7 +58,8 @@ from manytask.models import (
     UserOnNamespace,
     UserOnNamespaceRole,
 )
-from manytask.submission_contract import ProviderPush, RunRegistration, SubmissionConflict
+from manytask.submission_archive import archive_submission
+from manytask.submission_contract import ArchiveState, ProviderPush, RunRegistration, SubmissionConflict
 from manytask.utils.flask import get_courses
 from manytask.verdict import SubmissionVerdict
 from manytask.web import course_bp, instance_admin_bp
@@ -95,6 +96,7 @@ from tests.constants import (
     USER_EXPECTED,
 )
 from tests.helpers import make_flask_app, register_rms_user
+from tests.test_revision_snapshot import build_student_repo
 
 
 class TestException(Exception):
@@ -2700,3 +2702,26 @@ def test_versioned_report_deduplication_and_run_scope(submission_app: Any, sessi
     assert response.status_code == HTTPStatus.OK
     assert response.json["score"] == next_score
     assert session.query(Submission).count() == expected_attempts
+
+
+def test_snapshot_verification_and_retry(submission_app: Any, session: Session, tmp_path: Path) -> None:
+    db_api = submission_app.storage_api
+    rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
+    repo, revision = build_student_repo(tmp_path)
+    push = ProviderPush("gitlab", "event-snapshot", "repo-1", revision, None, FIRST_COURSE_NAME, rms_id)
+    push_id = db_api.register_submission_push(push)
+
+    archive = MagicMock()
+    assert db_api.get_submission_archive(push_id).state is ArchiveState.PENDING
+    assert archive_submission(db_api, archive, push_id, repo, max_bytes=8).state is ArchiveState.TOO_LARGE
+    archive.put.assert_not_called()
+    archive.get.return_value = b"corrupted"
+    assert archive_submission(db_api, archive, push_id, repo).state is ArchiveState.FAILED
+
+    archive.get.return_value = archive.put.call_args.args[1]
+    result = archive_submission(db_api, archive, push_id, repo)
+    assert result.state is ArchiveState.READY
+    assert result.object is not None
+    assert json.loads(result.object.manifest)["revision_sha"] == revision
+    assert db_api.get_submission_archive(push_id) == result
+    assert db_api.store_submission_archive(push_id, ArchiveState.FAILED) == result
