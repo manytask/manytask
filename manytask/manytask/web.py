@@ -741,7 +741,11 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
         use_template = request.form.get("use_course_template") == "on"
         template_language = request.form.get("template_language", "").strip()
 
-        gitlab_course_group_full_path = gitlab_course_public_repo.rpartition("/")[0]
+        # SourceCraft uses flat repository names. Only GitLab has a parent group in the public repo path.
+        is_sourcecraft = app.app_config.rms == "sourcecraft"
+        gitlab_course_group_full_path = (
+            gitlab_course_group if is_sourcecraft else gitlab_course_public_repo.rpartition("/")[0]
+        )
         if create_private_repo:
             private_repo_error = _private_repo_form_error(
                 app.app_config.rms,
@@ -760,7 +764,12 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
                     labels=app.create_course_labels,
                 )
 
-        conflict = get_course_creation_conflict(app.storage_api, course_name, gitlab_course_group_full_path)
+        conflict = get_course_creation_conflict(
+            app.storage_api,
+            course_name,
+            gitlab_course_group_full_path,
+            sourcecraft_repos=(gitlab_course_public_repo, gitlab_course_students_group) if is_sourcecraft else None,
+        )
         if conflict is not None:
             return render_template(
                 app.create_course_template,
