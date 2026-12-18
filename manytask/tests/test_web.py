@@ -13,10 +13,12 @@ from flask import Flask, render_template, url_for
 from flask.testing import FlaskClient
 from flask_wtf import CSRFProtect
 from sqlalchemy.exc import NoResultFound
+from werkzeug.test import TestResponse
 
 from manytask.abstract import (
     AuthenticatedUser,
     CourseAccessUser,
+    CourseListEntry,
     RmsApiException,
     StoredUser,
     StudentCourseScores,
@@ -196,11 +198,10 @@ def mock_storage_api(mock_course):  # noqa: C901
     class MockStorageApi(MockStorageApiBase):
         @staticmethod
         def get_all_courses_names_with_statuses():
-            return [("test_course_names", CourseStatus.CREATED)]
+            return [(mock_course.course_name, mock_course.status)]
 
-        @staticmethod
-        def get_user_courses_names_with_statuses(_username):
-            return [("test_course_names", CourseStatus.CREATED)]
+        def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+            return [CourseListEntry(mock_course.course_name, mock_course.status, None, None, self.course_admin)]
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -737,17 +738,17 @@ def test_index_edit_flag_hidden_for_regular_user(app, mock_gitlab_oauth):
             response = client.get("/")
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
-            # can_edit is serialized into the embedded courses JSON; a regular
-            # user (no namespace access) can never edit.
             assert '"can_edit": true' not in body
             assert "createNamespaceModal" not in body
             assert "create-namespace.js" not in body
 
 
-def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
-    """An instance admin sees an editable course in the table data."""
+@pytest.mark.parametrize("instance_admin", [True, False], ids=["instance_admin", "course_admin"])
+def test_index_edit_flag_present_for_admin(app: Any, mock_gitlab_oauth: Any, instance_admin: bool) -> None:
+    """Both instance and course admins can edit from the table."""
     CSRFProtect(app)
-    app.storage_api.stored_user.instance_admin = True
+    app.storage_api.stored_user.instance_admin = instance_admin
+    app.storage_api.course_admin = not instance_admin
     with app.test_request_context():
         with app.test_client() as client:
             with client.session_transaction() as sess:
@@ -757,7 +758,7 @@ def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
             assert '"can_edit": true' in body
-            assert "/instance_admin/courses/test_course_names/edit" in body
+            assert f"/instance_admin/courses/{TEST_COURSE_NAME}/edit" in body
 
 
 def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oauth):
@@ -919,10 +920,20 @@ def test_not_ready_anonymous(app, mock_course):
         with patch.object(mock_course, "status", CourseStatus.CREATED):
             response = app.test_client().get(f"/{TEST_COURSE_NAME}/not_ready")
             assert response.status_code == HTTPStatus.OK
+            assert f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"' not in response.text
 
 
-def check_admin_in_data(response, check_true):
+def test_not_ready_links_to_settings_for_course_admin(course_admin_client: FlaskClient, mock_course: Any) -> None:
+    mock_course.status = CourseStatus.CREATED
+    response = course_admin_client.get(f"/{TEST_COURSE_NAME}/not_ready")
     assert response.status_code == HTTPStatus.OK
+    assert f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"' in response.text
+
+
+def check_admin_in_data(response: TestResponse, check_true: bool) -> None:
+    assert response.status_code == HTTPStatus.OK
+    edit_link = f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"'
+    assert (edit_link in response.text) == check_true
     if check_true:
         assert b'class="adm-badge' in response.data
     else:
