@@ -17,6 +17,7 @@ from sqlalchemy.exc import NoResultFound
 from manytask.abstract import (
     AuthenticatedUser,
     CourseAccessUser,
+    CourseListEntry,
     RmsApiException,
     StoredUser,
     StudentCourseScores,
@@ -196,11 +197,10 @@ def mock_storage_api(mock_course):  # noqa: C901
     class MockStorageApi(MockStorageApiBase):
         @staticmethod
         def get_all_courses_names_with_statuses():
-            return [("test_course_names", CourseStatus.CREATED)]
+            return [(mock_course.course_name, mock_course.status)]
 
-        @staticmethod
-        def get_user_courses_names_with_statuses(_username):
-            return [("test_course_names", CourseStatus.CREATED)]
+        def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+            return [CourseListEntry(mock_course.course_name, mock_course.status, None, None, self.course_admin)]
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -757,7 +757,7 @@ def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
             assert '"can_edit": true' in body
-            assert "/instance_admin/courses/test_course_names/edit" in body
+            assert f"/instance_admin/courses/{TEST_COURSE_NAME}/edit" in body
 
 
 def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oauth):

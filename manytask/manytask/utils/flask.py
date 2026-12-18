@@ -1,64 +1,32 @@
 from flask import session, url_for
 
-from manytask.course import CourseStatus
 from manytask.main import CustomFlask
 
 
 def get_courses(app: CustomFlask) -> list[dict[str, str | bool]]:
     username = "guest" if app.debug else session["manytask"]["username"]
-    if app.debug or app.storage_api.check_if_instance_admin(username):
-        courses_names = app.storage_api.get_all_courses_names_with_statuses()
-        """
-        Keeping the logic below for now, but this should be changed since namespace admin should see:
-        - Courses from their namespaces
-        - Courses they are registered to (not necessarily from their owned namespaces)
-        """
-    elif check_if_user_has_namespaces_to_admin(app):
-        namespace_admin_namespaces = app.storage_api.get_namespace_admin_namespaces(username)
-        namespace_courses = app.storage_api.get_courses_by_namespace_ids(namespace_admin_namespaces)
-        course_admin_courses = app.storage_api.get_courses_where_course_admin(username)
-
-        courses_dict = {name: status for name, status in namespace_courses}
-        for name, status in course_admin_courses:
-            if name not in courses_dict:
-                courses_dict[name] = status
-
-        courses_names = list[tuple[str, CourseStatus]](courses_dict.items())
-    else:
-        courses_names = app.storage_api.get_user_courses_names_with_statuses(username)
-
-    is_instance_admin = app.debug or app.storage_api.check_if_instance_admin(username)
+    is_instance_admin = check_if_current_user_is_instance_admin(app)
 
     courses_list = []
-    for course_name, status in courses_names:
-        course_obj = app.storage_api.get_course(course_name)
-        namespace_slug = ""
+    for course in app.storage_api.get_visible_courses(username, is_instance_admin=is_instance_admin):
         namespace_url = ""
-        namespace_role: str | None = None
-        namespace_id = course_obj.namespace_id if course_obj else None
-        if namespace_id:
-            try:
-                namespace, namespace_role = app.storage_api.get_namespace_by_id(namespace_id, username)
-                namespace_slug = namespace.slug
-                if is_instance_admin or namespace_role == "namespace_admin":
-                    namespace_url = url_for("instance_admin.namespace_panel", namespace_id=namespace_id)
-            except Exception:
-                pass  # Namespace not found or no access
+        if course.namespace_id is not None and (is_instance_admin or course.namespace_role == "namespace_admin"):
+            namespace_url = url_for("instance_admin.namespace_panel", namespace_id=course.namespace_id)
 
         courses_list.append(
             {
-                "name": course_name,
-                "status": status.value,
-                "url": url_for("course.course_page", course_name=course_name),
-                "namespace_slug": namespace_slug,
+                "name": course.name,
+                "status": course.status.value,
+                "url": url_for("course.course_page", course_name=course.name),
+                "namespace_slug": course.namespace_slug or "",
                 "namespace_url": namespace_url,
                 "can_edit": can_edit_course(
                     app,
                     is_instance_admin=is_instance_admin,
-                    namespace_id=namespace_id,
-                    namespace_role=namespace_role,
+                    namespace_id=course.namespace_id,
+                    namespace_role=course.namespace_role,
                 ),
-                "edit_url": url_for("instance_admin.edit_course", course_name=course_name),
+                "edit_url": url_for("instance_admin.edit_course", course_name=course.name),
             }
         )
 
@@ -72,22 +40,7 @@ def can_edit_course(
     namespace_id: int | None,
     namespace_role: str | None,
 ) -> bool:
-    """Decide whether the current user may edit a course's settings.
-
-    Pure decision function that mirrors the authorization enforced by the
-    :func:`manytask.web.edit_course` route, so the Edit control shown in the UI
-    never links to a page that would return HTTP 403. Being a *course* admin is
-    intentionally not sufficient: a non-instance-admin may edit only a course
-    that belongs to a namespace where they are a *namespace admin*.
-
-    :param app: Flask application instance (debug mode grants edit access)
-    :param is_instance_admin: whether the current user is an instance admin
-    :param namespace_id: id of the course's namespace, or ``None``
-    :param namespace_role: the user's role in that namespace, as returned by
-        :meth:`StorageApi.get_namespace_by_id` (``None`` for instance admins or
-        no access)
-    :return: True if the user may edit the course
-    """
+    """Show the edit link for instance admins and admins of this course's namespace."""
     if app.debug:
         return True
     if is_instance_admin:
