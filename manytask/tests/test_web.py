@@ -18,6 +18,7 @@ from werkzeug.test import TestResponse
 from manytask.abstract import (
     AuthenticatedUser,
     CourseAccessUser,
+    CourseListEntry,
     RmsApiException,
     StoredUser,
     StudentCourseScores,
@@ -199,12 +200,8 @@ def mock_storage_api(mock_course):  # noqa: C901
         def get_all_courses_names_with_statuses():
             return [(mock_course.course_name, mock_course.status)]
 
-        @staticmethod
-        def get_user_courses_names_with_statuses(_username):
-            return [(mock_course.course_name, mock_course.status)]
-
-        def get_courses_where_course_admin(self, _username: str) -> list[tuple[str, CourseStatus]]:
-            return [(mock_course.course_name, mock_course.status)] if self.course_admin else []
+        def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+            return [CourseListEntry(mock_course.course_name, mock_course.status, None, None, self.course_admin)]
 
         @staticmethod
         def get_scores(_course_name, _username):

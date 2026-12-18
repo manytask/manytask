@@ -1,57 +1,33 @@
 from flask import session, url_for
 
-from manytask.course import CourseStatus
 from manytask.main import CustomFlask
 
 
 def get_courses(app: CustomFlask) -> list[dict[str, str | bool]]:
     username = "guest" if app.debug else session["manytask"]["username"]
-    is_instance_admin = app.debug or app.storage_api.check_if_instance_admin(username)
-    course_admin_courses: dict[str, CourseStatus] = {}
-    if is_instance_admin:
-        courses = dict(app.storage_api.get_all_courses_names_with_statuses())
-    else:
-        namespace_ids = app.storage_api.get_namespace_admin_namespaces(username)
-        if namespace_ids:
-            courses = dict(app.storage_api.get_courses_by_namespace_ids(namespace_ids))
-        else:
-            courses = dict(app.storage_api.get_user_courses_names_with_statuses(username))
-
-        # Include directly administered courses even when hidden from the student list.
-        course_admin_courses = dict(app.storage_api.get_courses_where_course_admin(username))
-        courses.update(course_admin_courses)
+    is_instance_admin = check_if_current_user_is_instance_admin(app)
 
     courses_list = []
-    for course_name, status in courses.items():
-        course_obj = app.storage_api.get_course(course_name)
-        namespace_slug = ""
+    for course in app.storage_api.get_visible_courses(username, is_instance_admin=is_instance_admin):
         namespace_url = ""
-        namespace_role: str | None = None
-        namespace_id = course_obj.namespace_id if course_obj else None
-        if namespace_id:
-            try:
-                namespace, namespace_role = app.storage_api.get_namespace_by_id(namespace_id, username)
-                namespace_slug = namespace.slug
-                if is_instance_admin or namespace_role == "namespace_admin":
-                    namespace_url = url_for("instance_admin.namespace_panel", namespace_id=namespace_id)
-            except Exception:
-                pass  # Namespace not found or no access
+        if course.namespace_id is not None and (is_instance_admin or course.namespace_role == "namespace_admin"):
+            namespace_url = url_for("instance_admin.namespace_panel", namespace_id=course.namespace_id)
 
         courses_list.append(
             {
-                "name": course_name,
-                "status": status.value,
-                "url": url_for("course.course_page", course_name=course_name),
-                "namespace_slug": namespace_slug,
+                "name": course.name,
+                "status": course.status.value,
+                "url": url_for("course.course_page", course_name=course.name),
+                "namespace_slug": course.namespace_slug or "",
                 "namespace_url": namespace_url,
                 "can_edit": can_edit_course(
                     app,
                     is_instance_admin=is_instance_admin,
-                    is_course_admin=course_name in course_admin_courses,
-                    namespace_id=namespace_id,
-                    namespace_role=namespace_role,
+                    is_course_admin=course.is_course_admin,
+                    namespace_id=course.namespace_id,
+                    namespace_role=course.namespace_role,
                 ),
-                "edit_url": url_for("instance_admin.edit_course", course_name=course_name),
+                "edit_url": url_for("instance_admin.edit_course", course_name=course.name),
             }
         )
 
