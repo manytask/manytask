@@ -11,7 +11,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UniqueViolation
 from pydantic import AnyUrl
-from sqlalchemy import Row, Select, and_, case, create_engine, or_, select
+from sqlalchemy import Row, Select, and_, create_engine, or_, select
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
@@ -1187,11 +1187,11 @@ class DataBaseApi(StorageApi):
                 rows = session.execute(columns.outerjoin(Course.namespace))
                 return [CourseListEntry(*row) for row in rows]
 
-            # Namespace admins see their namespaces plus direct course assignments.
-            has_admin_namespace = self._admin_namespace_ids(username).exists()
             is_namespace_admin = membership.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN
-            admin_courses = or_(is_namespace_admin, UserOnCourse.is_course_admin)
+            # Namespace admins see their namespaces plus direct course assignments.
+            # Other users see their regular enrollments plus direct assignments.
             visible_enrollment = and_(
+                ~self._admin_namespace_ids(username).exists(),
                 UserOnCourse.id.is_not(None),
                 Course.status.notin_([CourseStatus.CREATED, CourseStatus.HIDDEN]),
             )
@@ -1203,7 +1203,7 @@ class DataBaseApi(StorageApi):
                     membership, and_(membership.namespace_id == Course.namespace_id, membership.user_id == User.id)
                 )
                 .outerjoin(namespace, namespace.id == membership.namespace_id)
-                .where(case((has_admin_namespace, admin_courses), else_=visible_enrollment))
+                .where(or_(UserOnCourse.is_course_admin, is_namespace_admin, visible_enrollment))
             )
             return [
                 CourseListEntry(name, status, ns_id, slug, bool(admin), role.value if role else None)

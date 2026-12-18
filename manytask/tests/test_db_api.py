@@ -1387,13 +1387,9 @@ def test_course_list_loads_edit_flags_in_bulk(
     expected_queries = 2
     assert counter.value == expected_queries
     by_name = {course["name"]: course for course in courses}
-    if instance_admin:
-        assert by_name[FIRST_COURSE_NAME]["can_edit"] is True
-        assert by_name[FIRST_COURSE_NAME]["namespace_slug"] == namespace.slug
-        assert by_name[FIRST_COURSE_NAME]["namespace_url"]
-    else:
-        # A direct assignment alone does not expose a newly created course.
-        assert FIRST_COURSE_NAME not in by_name
+    assert by_name[FIRST_COURSE_NAME]["can_edit"] is True
+    assert by_name[FIRST_COURSE_NAME]["namespace_slug"] == (namespace.slug if instance_admin else "")
+    assert bool(by_name[FIRST_COURSE_NAME]["namespace_url"]) is instance_admin
     assert by_name[SECOND_COURSE_NAME]["can_edit"] is instance_admin
 
 

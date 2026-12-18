@@ -609,10 +609,8 @@ def not_ready(course_name: str) -> ResponseReturnValue:
     if course.status != CourseStatus.CREATED:
         return redirect(url_for("course.course_page", course_name=course_name))
 
-    username = "guest" if app.debug else session.get("manytask", {}).get("username")
-    can_edit_course = bool(username) and has_role(
-        username, ["instance_admin", "namespace_admin"], app, course_name=course_name
-    )
+    username = session.get("manytask", {}).get("username")
+    can_edit_course = app.debug or bool(username and app.storage_api.check_if_course_admin(course_name, username))
 
     return render_template(
         "not_ready.html",

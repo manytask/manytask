@@ -23,6 +23,7 @@ def get_courses(app: CustomFlask) -> list[dict[str, str | bool]]:
                 "can_edit": can_edit_course(
                     app,
                     is_instance_admin=is_instance_admin,
+                    is_course_admin=course.is_course_admin,
                     namespace_id=course.namespace_id,
                     namespace_role=course.namespace_role,
                 ),
@@ -37,13 +38,12 @@ def can_edit_course(
     app: CustomFlask,
     *,
     is_instance_admin: bool,
+    is_course_admin: bool,
     namespace_id: int | None,
     namespace_role: str | None,
 ) -> bool:
-    """Show the edit link for instance admins and admins of this course's namespace."""
-    if app.debug:
-        return True
-    if is_instance_admin:
+    """Mirror requires_course_admin using the roles already loaded for the course table."""
+    if app.debug or is_instance_admin or is_course_admin:
         return True
     return bool(namespace_id) and namespace_role == "namespace_admin"
 
