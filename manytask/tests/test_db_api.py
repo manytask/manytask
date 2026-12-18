@@ -18,7 +18,7 @@ from alembic.script import ScriptDirectory
 from flask import Response
 from flask import session as flask_session
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UndefinedTable, UniqueViolation
-from sqlalchemy import event, inspect
+from sqlalchemy import Engine, event, inspect
 from sqlalchemy.exc import DataError, IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -1362,6 +1362,67 @@ def _create_namespace_with_course(
     return namespace
 
 
+@pytest.mark.parametrize("instance_admin", [True, False])
+def test_course_list_loads_edit_flags_in_bulk(
+    db_api_with_two_initialized_courses: DataBaseApi,
+    session: Session,
+    engine: Engine,
+    edited_second_course_config: CourseConfig,
+    instance_admin: bool,
+) -> None:
+    db_api = db_api_with_two_initialized_courses
+    owner_id = session.query(User).filter_by(username="instance_admin").one().id
+    namespace = _create_namespace_with_course(session, created_by_id=owner_id)
+    db_api.edit_course(edited_second_course_config)
+    create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, True)
+    db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME, False)
+    app = make_flask_app(course_bp, instance_admin_bp)
+    app.storage_api = db_api
+    with app.test_request_context(), query_counter(engine) as counter:
+        flask_session["manytask"] = {"username": "instance_admin" if instance_admin else TEST_USERNAME}
+        courses = get_courses(app)
+
+    # One role lookup and one projection, including namespace data and course permissions.
+    expected_queries = 2
+    assert counter.value == expected_queries
+    by_name = {course["name"]: course for course in courses}
+    if instance_admin:
+        assert by_name[FIRST_COURSE_NAME]["can_edit"] is True
+        assert by_name[FIRST_COURSE_NAME]["namespace_slug"] == namespace.slug
+        assert by_name[FIRST_COURSE_NAME]["namespace_url"]
+    else:
+        # A direct assignment alone does not expose a newly created course.
+        assert FIRST_COURSE_NAME not in by_name
+    assert by_name[SECOND_COURSE_NAME]["can_edit"] is instance_admin
+
+
+def test_visible_courses_respect_namespace_and_course_roles(
+    db_api_with_two_initialized_courses: DataBaseApi, session: Session, edited_second_course_config: CourseConfig
+) -> None:
+    db_api = db_api_with_two_initialized_courses
+    create_user(db_api)
+    namespace = db_api.create_namespace("Test Namespace", "test-namespace", None, 1, TEST_USERNAME)
+    session.query(Course).filter_by(name=FIRST_COURSE_NAME).one().namespace_id = namespace.id
+    session.commit()
+    db_api.edit_course(edited_second_course_config)
+    db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME, False)
+
+    courses = db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)
+    assert [(course.name, course.namespace_role) for course in courses] == [(FIRST_COURSE_NAME, "namespace_admin")]
+
+    db_api.set_course_admin_status(SECOND_COURSE_NAME, TEST_USERNAME, True)
+    courses = db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)
+    assert {course.name for course in courses} == {FIRST_COURSE_NAME, SECOND_COURSE_NAME}
+
+    user_id = session.query(User).filter_by(username=TEST_USERNAME).one().id
+    db_api.update_user_role_in_namespace(namespace.id, user_id, "program_manager")
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
+    assert [course.name for course in db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)] == [
+        SECOND_COURSE_NAME
+    ]
+
+
 def test_namespace_authorship_does_not_grant_admin_access(
     db_api_with_initialized_first_course: DataBaseApi, session: Session
 ) -> None:
@@ -2530,7 +2591,8 @@ def test_grade_config_estimation_with_removing_grade(
         ("get_stats", {"course_name": FIRST_COURSE_NAME}),
         ("get_groups", {"course_name": FIRST_COURSE_NAME, "enabled": True, "started": True}),
         ("get_user_courses_names_with_statuses", {"username": TEST_USERNAME_1}),
-        ("get_courses_where_course_admin", {"username": TEST_USERNAME_1}),
+        ("get_visible_courses", {"username": TEST_USERNAME_1, "is_instance_admin": False}),
+        ("get_visible_courses", {"username": "instance_admin", "is_instance_admin": True}),
     ],
 )
 def test_constant_queries(  # noqa: PLR0913

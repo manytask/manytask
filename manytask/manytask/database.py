@@ -11,13 +11,21 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UniqueViolation
 from pydantic import AnyUrl
-from sqlalchemy import Row, Select, and_, create_engine, or_, select
+from sqlalchemy import Row, Select, and_, case, create_engine, or_, select
 from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
 from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
 
 from . import models
-from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, SubmissionReport, TaskScore
+from .abstract import (
+    CourseAccessUser,
+    CourseListEntry,
+    StorageApi,
+    StoredUser,
+    StudentCourseScores,
+    SubmissionReport,
+    TaskScore,
+)
 from .config import (
     ManytaskConfig,
     ManytaskDeadlinesConfig,
@@ -1153,80 +1161,54 @@ class DataBaseApi(StorageApi):
             result = [(course.name, course.status) for course in courses]
             return result
 
+    @staticmethod
+    def _admin_namespace_ids(username: str) -> Select[tuple[int]]:
+        membership = models.UserOnNamespace
+        return (
+            select(membership.namespace_id)
+            .join(User, User.id == membership.user_id)
+            .where(User.username == username, membership.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN)
+            .correlate(None)
+        )
+
     def get_namespace_admin_namespaces(self, username: str) -> list[int]:
-        """Get namespace IDs where the user has a namespace_admin membership.
-
-        :param username: manytask username
-        :return: list of namespace IDs
-        """
+        """Get namespace IDs where the user has a namespace_admin membership."""
         with self._session_create() as session:
-            logger.debug("Fetching namespace admin namespaces for user '%s'", username)
-            try:
-                user = self._get(session, models.User, username=username)
-            except NoResultFound:
-                logger.warning("User '%s' not found when fetching namespace admin namespaces", username)
-                return []
+            return list(session.scalars(self._admin_namespace_ids(username)))
 
-            admin_namespaces = (
-                session.query(models.UserOnNamespace)
-                .filter(
-                    and_(
-                        models.UserOnNamespace.user_id == user.id,
-                        models.UserOnNamespace.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN,
-                    )
-                )
-                .all()
+    def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+        """Fetch only the fields needed by the course table and switcher."""
+        namespace = models.Namespace
+        membership = models.UserOnNamespace
+        columns = select(Course.name, Course.status, namespace.id, namespace.slug).select_from(Course)
+        with self._session_create() as session:
+            if is_instance_admin:
+                # The caller grants edit access to every row, regardless of membership.
+                rows = session.execute(columns.outerjoin(Course.namespace))
+                return [CourseListEntry(*row) for row in rows]
+
+            # Namespace admins see their namespaces plus direct course assignments.
+            has_admin_namespace = self._admin_namespace_ids(username).exists()
+            is_namespace_admin = membership.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN
+            admin_courses = or_(is_namespace_admin, UserOnCourse.is_course_admin)
+            visible_enrollment = and_(
+                UserOnCourse.id.is_not(None),
+                Course.status.notin_([CourseStatus.CREATED, CourseStatus.HIDDEN]),
             )
-            result = [membership.namespace_id for membership in admin_namespaces]
-            logger.info("User '%s' is namespace admin in %d namespaces", username, len(result))
-            return result
-
-    def get_courses_by_namespace_ids(self, namespace_ids: list[int]) -> list[tuple[str, CourseStatus]]:
-        """Get courses from specified namespaces
-
-        :param namespace_ids: list of namespace IDs
-        :return: list of tuples (course_name, course_status)
-        """
-        if not namespace_ids:
-            return []
-
-        with self._session_create() as session:
-            logger.debug("Fetching courses from %d namespaces", len(namespace_ids))
-            courses = session.query(models.Course).filter(models.Course.namespace_id.in_(namespace_ids)).all()
-
-            result = [(course.name, course.status) for course in courses]
-            logger.info("Found %d courses in specified namespaces", len(result))
-            return result
-
-    def get_courses_where_course_admin(self, username: str) -> list[tuple[str, CourseStatus]]:
-        """Get courses where user is Course Admin
-
-        :param username: manytask username
-        :return: list of tuples (course_name, course_status)
-        """
-        with self._session_create() as session:
-            logger.debug("Fetching courses where user '%s' is course admin", username)
-            try:
-                user = self._get(session, models.User, username=username)
-            except NoResultFound:
-                logger.warning("User '%s' not found when fetching course admin courses", username)
-                return []
-
-            user_on_courses = (
-                session.query(models.UserOnCourse)
-                .filter(
-                    and_(
-                        models.UserOnCourse.user_id == user.id,
-                        models.UserOnCourse.is_course_admin.is_(True),
-                    )
+            statement = (
+                columns.add_columns(UserOnCourse.is_course_admin, membership.role)
+                .join(User, User.username == username)
+                .outerjoin(UserOnCourse, and_(UserOnCourse.course_id == Course.id, UserOnCourse.user_id == User.id))
+                .outerjoin(
+                    membership, and_(membership.namespace_id == Course.namespace_id, membership.user_id == User.id)
                 )
-                .options(joinedload(models.UserOnCourse.course))
-                .all()
+                .outerjoin(namespace, namespace.id == membership.namespace_id)
+                .where(case((has_admin_namespace, admin_courses), else_=visible_enrollment))
             )
-
-            result = [(uoc.course.name, uoc.course.status) for uoc in user_on_courses]
-            logger.info("User '%s' is course admin in %d courses", username, len(result))
-            return result
+            return [
+                CourseListEntry(name, status, ns_id, slug, bool(admin), role.value if role else None)
+                for name, status, ns_id, slug, admin, role in session.execute(statement)
+            ]
 
     def get_all_users(self) -> list[StoredUser]:
         """Get all users from the database
