@@ -6,31 +6,23 @@ from manytask.main import CustomFlask
 
 def get_courses(app: CustomFlask) -> list[dict[str, str | bool]]:
     username = "guest" if app.debug else session["manytask"]["username"]
-    if app.debug or app.storage_api.check_if_instance_admin(username):
-        courses_names = app.storage_api.get_all_courses_names_with_statuses()
-        """
-        Keeping the logic below for now, but this should be changed since namespace admin should see:
-        - Courses from their namespaces
-        - Courses they are registered to (not necessarily from their owned namespaces)
-        """
-    elif check_if_user_has_namespaces_to_admin(app):
-        namespace_admin_namespaces = app.storage_api.get_namespace_admin_namespaces(username)
-        namespace_courses = app.storage_api.get_courses_by_namespace_ids(namespace_admin_namespaces)
-        course_admin_courses = app.storage_api.get_courses_where_course_admin(username)
-
-        courses_dict = {name: status for name, status in namespace_courses}
-        for name, status in course_admin_courses:
-            if name not in courses_dict:
-                courses_dict[name] = status
-
-        courses_names = list[tuple[str, CourseStatus]](courses_dict.items())
-    else:
-        courses_names = app.storage_api.get_user_courses_names_with_statuses(username)
-
     is_instance_admin = app.debug or app.storage_api.check_if_instance_admin(username)
+    course_admin_courses: dict[str, CourseStatus] = {}
+    if is_instance_admin:
+        courses = dict(app.storage_api.get_all_courses_names_with_statuses())
+    else:
+        namespace_ids = app.storage_api.get_namespace_admin_namespaces(username)
+        if namespace_ids:
+            courses = dict(app.storage_api.get_courses_by_namespace_ids(namespace_ids))
+        else:
+            courses = dict(app.storage_api.get_user_courses_names_with_statuses(username))
+
+        # Include directly administered courses even when hidden from the student list.
+        course_admin_courses = dict(app.storage_api.get_courses_where_course_admin(username))
+        courses.update(course_admin_courses)
 
     courses_list = []
-    for course_name, status in courses_names:
+    for course_name, status in courses.items():
         course_obj = app.storage_api.get_course(course_name)
         namespace_slug = ""
         namespace_url = ""
@@ -55,6 +47,7 @@ def get_courses(app: CustomFlask) -> list[dict[str, str | bool]]:
                 "can_edit": can_edit_course(
                     app,
                     is_instance_admin=is_instance_admin,
+                    is_course_admin=course_name in course_admin_courses,
                     namespace_id=namespace_id,
                     namespace_role=namespace_role,
                 ),
@@ -69,28 +62,12 @@ def can_edit_course(
     app: CustomFlask,
     *,
     is_instance_admin: bool,
+    is_course_admin: bool,
     namespace_id: int | None,
     namespace_role: str | None,
 ) -> bool:
-    """Decide whether the current user may edit a course's settings.
-
-    Pure decision function that mirrors the authorization enforced by the
-    :func:`manytask.web.edit_course` route, so the Edit control shown in the UI
-    never links to a page that would return HTTP 403. Being a *course* admin is
-    intentionally not sufficient: a non-instance-admin may edit only a course
-    that belongs to a namespace where they are a *namespace admin*.
-
-    :param app: Flask application instance (debug mode grants edit access)
-    :param is_instance_admin: whether the current user is an instance admin
-    :param namespace_id: id of the course's namespace, or ``None``
-    :param namespace_role: the user's role in that namespace, as returned by
-        :meth:`StorageApi.get_namespace_by_id` (``None`` for instance admins or
-        no access)
-    :return: True if the user may edit the course
-    """
-    if app.debug:
-        return True
-    if is_instance_admin:
+    """Mirror requires_course_admin using the roles already loaded for the course table."""
+    if app.debug or is_instance_admin or is_course_admin:
         return True
     return bool(namespace_id) and namespace_role == "namespace_admin"
 

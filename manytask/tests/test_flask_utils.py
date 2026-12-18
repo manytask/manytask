@@ -91,34 +91,45 @@ def test_has_role_checks_namespace_admin_for_requested_namespace(app):
 
 
 @pytest.mark.parametrize(
-    "debug,is_instance_admin,namespace_id,namespace_role,expected",
+    "debug,is_instance_admin,is_course_admin,namespace_id,namespace_role,expected",
     [
         # Debug mode always grants edit access.
-        (True, False, None, None, True),
+        (True, False, False, None, None, True),
         # Instance admin can edit any course.
-        (False, True, None, None, True),
-        (False, True, 5, None, True),
+        (False, True, False, None, None, True),
+        (False, True, False, 5, None, True),
+        # Direct course admins need no namespace membership.
+        (False, False, True, None, None, True),
+        (False, False, True, 5, None, True),
         # Namespace admin of the course's namespace can edit.
-        (False, False, 5, "namespace_admin", True),
+        (False, False, False, 5, "namespace_admin", True),
         # A non-admin role in the namespace (e.g. program manager) cannot edit.
-        (False, False, 5, "program_manager", False),
+        (False, False, False, 5, "program_manager", False),
         # No role resolved in the namespace cannot edit.
-        (False, False, 5, None, False),
-        # Course without a namespace is not editable by non-instance-admins,
-        # even if some role string leaks through.
-        (False, False, None, "namespace_admin", False),
+        (False, False, False, 5, None, False),
+        # Namespace admin access only applies to courses in a namespace.
+        (False, False, False, None, "namespace_admin", False),
     ],
     ids=[
         "debug_always_true",
         "instance_admin_no_namespace",
         "instance_admin_with_namespace",
+        "course_admin_no_namespace",
+        "course_admin_without_namespace_access",
         "namespace_admin",
         "non_admin_namespace_role",
         "no_namespace_role",
         "no_namespace_id",
     ],
 )
-def test_can_edit_course(debug, is_instance_admin, namespace_id, namespace_role, expected):
+def test_can_edit_course(
+    debug: bool,
+    is_instance_admin: bool,
+    is_course_admin: bool,
+    namespace_id: int | None,
+    namespace_role: str | None,
+    expected: bool,
+) -> None:
     app = MagicMock()
     app.debug = debug
 
@@ -126,6 +137,7 @@ def test_can_edit_course(debug, is_instance_admin, namespace_id, namespace_role,
         can_edit_course(
             app,
             is_instance_admin=is_instance_admin,
+            is_course_admin=is_course_admin,
             namespace_id=namespace_id,
             namespace_role=namespace_role,
         )
@@ -155,12 +167,19 @@ def test_get_courses_populates_can_edit_and_edit_url(app, monkeypatch):
         ("editable", CourseStatus.IN_PROGRESS),
         ("readonly", CourseStatus.IN_PROGRESS),
         ("no_namespace", CourseStatus.IN_PROGRESS),
+        ("managed", CourseStatus.IN_PROGRESS),
+    ]
+    app.storage_api.get_courses_where_course_admin.return_value = [
+        ("managed", CourseStatus.IN_PROGRESS),
+        ("hidden", CourseStatus.HIDDEN),
     ]
 
     courses = {
         "editable": _course(ADMIN_NAMESPACE_ID),
         "readonly": _course(NON_ADMIN_NAMESPACE_ID),
         "no_namespace": _course(None),
+        "managed": _course(NON_ADMIN_NAMESPACE_ID),
+        "hidden": _course(None),
     }
     app.storage_api.get_course.side_effect = lambda name: courses[name]
 
@@ -179,6 +198,10 @@ def test_get_courses_populates_can_edit_and_edit_url(app, monkeypatch):
         result = get_courses(app)
 
     by_name = {c["name"]: c for c in result}
+    assert len(result) == len(courses)
+    assert by_name["managed"]["can_edit"] is True
+    assert by_name["managed"]["namespace_url"] == ""
+    assert by_name["hidden"]["can_edit"] is True
     assert by_name["editable"]["can_edit"] is True
     assert by_name["editable"]["namespace_slug"] == "ns-5"
     assert by_name["editable"]["namespace_url"] == "/instance_admin.namespace_panel"
