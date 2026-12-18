@@ -204,6 +204,10 @@ def mock_storage_api(mock_course):  # noqa: C901
             return [CourseListEntry(mock_course.course_name, mock_course.status, None, None, self.course_admin)]
 
         @staticmethod
+        def get_admin_namespaces_with_user_counts(username: str, *, is_instance_admin: bool) -> list[tuple[Any, int]]:
+            return []
+
+        @staticmethod
         def get_scores(_course_name, _username):
             return {"task1": 100, "task2": 90}
 
@@ -770,10 +774,12 @@ def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oaut
     namespace.description = "Namespace description"
     namespace.gitlab_group_id = 1
 
-    app.storage_api.get_namespace_admin_namespaces = lambda _username: [namespace.id]
-    app.storage_api.get_user_namespaces = lambda _username: [(namespace, "namespace_admin")]
-    app.storage_api.get_namespace_users = lambda _namespace_id: [1, 2]
-    app.storage_api.get_namespace_courses = lambda _namespace_id: [{"name": "course"}]
+    app.storage_api.get_visible_courses = lambda *args, **kwargs: [
+        CourseListEntry(
+            TEST_COURSE_NAME, CourseStatus.HIDDEN, namespace.id, namespace.slug, namespace_role="namespace_admin"
+        )
+    ]
+    app.storage_api.get_admin_namespaces_with_user_counts = lambda *args, **kwargs: [(namespace, 2)]
 
     with app.test_request_context():
         with app.test_client() as client:
@@ -788,6 +794,8 @@ def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oaut
     assert "Namespaces you administer" in body
     assert 'id="admin-namespaces-table"' in body
     assert "adminNamespacesData" in body
+    assert '"courses_count": 1' in body
+    assert '"users_count": 2' in body
     assert 'title: "Edit"' in body
     assert "Test namespace" in body
     assert "/instance_admin/namespaces/1" in body
@@ -806,9 +814,9 @@ def test_index_namespace_creation_for_instance_admin(app: Any, mock_gitlab_oauth
     namespace.gitlab_group_id = 1
 
     app.storage_api.stored_user.instance_admin = True
-    app.storage_api.get_all_namespaces = lambda: [namespace] if with_namespace else []
-    app.storage_api.get_namespace_users = lambda _namespace_id: []
-    app.storage_api.get_namespace_courses = lambda _namespace_id: []
+    app.storage_api.get_admin_namespaces_with_user_counts = lambda *args, **kwargs: (
+        [(namespace, 0)] if with_namespace else []
+    )
 
     with app.test_request_context():
         with app.test_client() as client:
@@ -828,6 +836,7 @@ def test_index_namespace_creation_for_instance_admin(app: Any, mock_gitlab_oauth
     assert "create-namespace.js" in body
     if with_namespace:
         assert "Namespaces you administer" in body
+        assert '"courses_count": 0' in body
         assert body.index('id="admin-namespaces-table"') < body.index('data-bs-target="#createNamespaceModal"')
 
 

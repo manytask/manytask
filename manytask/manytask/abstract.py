@@ -297,6 +297,11 @@ class StorageApi(ABC):
     def get_namespace_admin_namespaces(self, username: str) -> list[int]: ...
 
     @abstractmethod
+    def get_admin_namespaces_with_user_counts(
+        self, username: str, *, is_instance_admin: bool
+    ) -> list[tuple[Any, int]]: ...
+
+    @abstractmethod
     def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]: ...
 
     @abstractmethod
