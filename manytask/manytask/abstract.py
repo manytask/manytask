@@ -39,6 +39,18 @@ class StoredUser:
 
 
 @dataclass
+class CourseListEntry:
+    """Course metadata and the viewer's roles for the course list."""
+
+    name: str
+    status: CourseStatus
+    namespace_id: int | None
+    namespace_slug: str | None
+    is_course_admin: bool = False
+    namespace_role: str | None = None
+
+
+@dataclass
 class CourseAccessUser:
     """A user who has some kind of admin access to a course.
 
