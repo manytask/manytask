@@ -1176,6 +1176,21 @@ class DataBaseApi(StorageApi):
         with self._session_create() as session:
             return list(session.scalars(self._admin_namespace_ids(username)))
 
+    def get_admin_namespaces_with_user_counts(
+        self, username: str, *, is_instance_admin: bool
+    ) -> list[tuple[models.Namespace, int]]:
+        """Load the namespace table with member counts, including empty namespaces."""
+        namespace = models.Namespace
+        statement = (
+            select(namespace, func.count(models.UserOnNamespace.id))
+            .outerjoin(namespace.users_on_namespaces)
+            .group_by(namespace.id)
+        )
+        if not is_instance_admin:
+            statement = statement.where(namespace.id.in_(self._admin_namespace_ids(username)))
+        with self._session_create() as session:
+            return [(ns, count) for ns, count in session.execute(statement)]
+
     def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
         """Fetch only the fields needed by the course table and switcher."""
         namespace = models.Namespace
