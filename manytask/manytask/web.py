@@ -1,6 +1,7 @@
 import logging
 import re
 import secrets
+from collections import Counter
 from http import HTTPStatus
 
 import gitlab
@@ -138,17 +139,13 @@ def healthcheck() -> ResponseReturnValue:
 @root_bp.route("/", methods=["GET"])
 @requires_auth
 def index() -> ResponseReturnValue:
-
-    from .utils.flask import check_if_user_has_namespaces_to_admin
-
     app: CustomFlask = current_app  # type: ignore
-
-    courses = get_courses(app)
-
-    can_create_courses = check_if_user_has_namespaces_to_admin(app)
     is_instance_admin = check_if_current_user_is_instance_admin(app)
     username = "guest" if app.debug else session["manytask"]["username"]
-    admin_namespaces = _get_admin_namespaces(app, username, is_instance_admin) if can_create_courses else []
+    courses = get_courses(app, is_instance_admin=is_instance_admin)
+    # Administrators already see every course in the namespaces they manage.
+    course_counts = Counter(str(course["namespace_slug"]) for course in courses)
+    admin_namespaces = _get_admin_namespaces(app, username, is_instance_admin, course_counts)
 
     return render_template(
         "courses.html",
@@ -157,24 +154,19 @@ def index() -> ResponseReturnValue:
         courses=courses,
         admin_namespaces=admin_namespaces,
         status_order=[status.value for status in CourseStatus],
-        can_create_courses=can_create_courses,
+        can_create_courses=is_instance_admin or bool(admin_namespaces),
         is_instance_admin=is_instance_admin,
         username=username,
     )
 
 
-def _get_admin_namespaces(app: CustomFlask, username: str, is_instance_admin: bool) -> list[dict[str, str | int]]:
+def _get_admin_namespaces(
+    app: CustomFlask, username: str, is_instance_admin: bool, course_counts: Counter[str]
+) -> list[dict[str, str | int]]:
     """Build namespace table data visible to the current administrator."""
-    if is_instance_admin:
-        namespaces_with_roles = [(namespace, "instance_admin") for namespace in app.storage_api.get_all_namespaces()]
-    else:
-        namespaces_with_roles = app.storage_api.get_user_namespaces(username)
-
+    namespaces = app.storage_api.get_admin_namespaces_with_user_counts(username, is_instance_admin=is_instance_admin)
     namespace_data = []
-    for namespace, role in namespaces_with_roles:
-        if role not in ("instance_admin", "namespace_admin"):
-            continue
-
+    for namespace, users_count in namespaces:
         namespace_data.append(
             {
                 "id": namespace.id,
@@ -183,8 +175,8 @@ def _get_admin_namespaces(app: CustomFlask, username: str, is_instance_admin: bo
                 "slug": namespace.slug,
                 "description": namespace.description or "",
                 "gitlab_group_id": namespace.gitlab_group_id,
-                "users_count": len(app.storage_api.get_namespace_users(namespace.id)),
-                "courses_count": len(app.storage_api.get_namespace_courses(namespace.id)),
+                "users_count": users_count,
+                "courses_count": course_counts[namespace.slug],
             }
         )
 

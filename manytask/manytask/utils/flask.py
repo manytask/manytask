@@ -3,9 +3,10 @@ from flask import session, url_for
 from manytask.main import CustomFlask
 
 
-def get_courses(app: CustomFlask) -> list[dict[str, str | bool]]:
+def get_courses(app: CustomFlask, *, is_instance_admin: bool | None = None) -> list[dict[str, str | bool]]:
     username = "guest" if app.debug else session["manytask"]["username"]
-    is_instance_admin = check_if_current_user_is_instance_admin(app)
+    if is_instance_admin is None:
+        is_instance_admin = check_if_current_user_is_instance_admin(app)
 
     courses_list = []
     for course in app.storage_api.get_visible_courses(username, is_instance_admin=is_instance_admin):

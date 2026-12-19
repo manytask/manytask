@@ -1404,6 +1404,8 @@ def test_visible_courses_respect_namespace_and_course_roles(
     db_api.edit_course(edited_second_course_config)
     db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME, False)
 
+    namespaces = db_api.get_admin_namespaces_with_user_counts(TEST_USERNAME, is_instance_admin=False)
+    assert [(ns.id, count) for ns, count in namespaces] == [(namespace.id, 1)]
     courses = db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)
     assert [(course.name, course.namespace_role) for course in courses] == [(FIRST_COURSE_NAME, "namespace_admin")]
 
@@ -1413,6 +1415,7 @@ def test_visible_courses_respect_namespace_and_course_roles(
 
     user_id = session.query(User).filter_by(username=TEST_USERNAME).one().id
     db_api.update_user_role_in_namespace(namespace.id, user_id, "program_manager")
+    assert db_api.get_admin_namespaces_with_user_counts(TEST_USERNAME, is_instance_admin=False) == []
     db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
     assert [course.name for course in db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)] == [
         SECOND_COURSE_NAME
