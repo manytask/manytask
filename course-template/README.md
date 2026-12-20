@@ -163,7 +163,8 @@ Ask a Manytask admin to register your course, providing:
    set `export.destination` to the assignment HTTPS clone URL and `export.default_branch`
    to the branch used for release.
 3. In `.sourcecraft/ci.yaml`, set the organization Git URL, public repo slug,
-   student repo prefix, branch, full Manytask API base URL, and both registry
+   student repo prefix, branch (both `COURSE_BRANCH` and `on.push` branch filter),
+   full Manytask API base URL, and both registry
    image paths. Set the same tooling image path in the literal `image.name` of
    `deploy-public`. In `.sourcecraft.public/ci.yaml`, set `ORG_SLUG` and
    `REPO_SLUG` to the organization and **private** repo.
@@ -175,7 +176,8 @@ Ask a Manytask admin to register your course, providing:
    worker. Save the existing Manytask course token in **Repository settings →
    Secrets** as `MANYTASK_TOKEN`. The release uses it for `/update_config`.
 5. In **Automations → CI/CD**, run `diagnose-auth` to verify the service account
-   can read the assignment repo. Run `release` from the default branch. It
+   can read the assignment repo. A push to the configured private branch runs
+   only `release`. You can also run it manually on the same commit. It
    checks all teacher solutions, builds and publishes the tooling and grade
    images, installs the dispatcher over the public export, and uploads course
    configuration to Manytask. Run another release when a new group opens so the
@@ -188,6 +190,19 @@ Ask a Manytask admin to register your course, providing:
    student execution from the reporting process. Pass the verified user, task,
    score, submission time, and the course's `/report` URL to that process and
    keep the token there.
+
+### Student instructions in the assignment repository
+
+Edit [the student README](.sourcecraft.public/README.md) to use your first
+assignment and its public test command. The SourceCraft release installs this
+guide as the assignment repository's root `README.md`. Teachers use the
+root README of the private repository for setup.
+
+To include instructions for an AI tutor, copy
+[`AGENTS.md.example`](.sourcecraft.public/AGENTS.md.example) to
+`.sourcecraft.public/AGENTS.md`, adapt it to your teaching policy and commit
+it to the private repository. The next release installs it as `AGENTS.md`
+in the assignment repository.
 
 [Service connections](https://sourcecraft.dev/portal/docs/en/sourcecraft/operations/service-connections) ·
 [Registry connection](https://sourcecraft.dev/portal/docs/ru/sourcecraft/operations/connect-registry) ·

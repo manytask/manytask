@@ -39,6 +39,18 @@ class StoredUser:
 
 
 @dataclass
+class CourseListEntry:
+    """Course metadata and the viewer's roles for the course list."""
+
+    name: str
+    status: CourseStatus
+    namespace_id: int | None
+    namespace_slug: str | None
+    is_course_admin: bool = False
+    namespace_role: str | None = None
+
+
+@dataclass
 class CourseAccessUser:
     """A user who has some kind of admin access to a course.
 
@@ -285,10 +297,12 @@ class StorageApi(ABC):
     def get_namespace_admin_namespaces(self, username: str) -> list[int]: ...
 
     @abstractmethod
-    def get_courses_by_namespace_ids(self, namespace_ids: list[int]) -> list[tuple[str, CourseStatus]]: ...
+    def get_admin_namespaces_with_user_counts(
+        self, username: str, *, is_instance_admin: bool
+    ) -> list[tuple[Any, int]]: ...
 
     @abstractmethod
-    def get_courses_where_course_admin(self, username: str) -> list[tuple[str, CourseStatus]]: ...
+    def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]: ...
 
     @abstractmethod
     def get_all_users(self) -> list[StoredUser]: ...

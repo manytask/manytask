@@ -1,9 +1,10 @@
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import MagicMock, call
 
 import pytest
-from flask import Flask
+from flask import Flask, session
 
-from manytask.abstract import CourseAccessUser
+from manytask.abstract import CourseAccessUser, CourseListEntry
 from manytask.course import CourseStatus
 from manytask.utils.flask import can_edit_course, check_if_current_user_is_instance_admin, get_courses, has_role
 from tests.constants import TEST_COURSE_NAME, TEST_USERNAME
@@ -20,10 +21,6 @@ def app():
     storage_api.check_if_instance_admin.return_value = False
     storage_api.check_if_course_admin.return_value = False
     storage_api.get_course_access_users.return_value = []
-    storage_api.get_namespace_admin_namespaces.return_value = []
-    course = MagicMock()
-    course.namespace_id = None
-    storage_api.get_course.return_value = course
     app.storage_api = storage_api
 
     return app
@@ -91,34 +88,45 @@ def test_has_role_checks_namespace_admin_for_requested_namespace(app):
 
 
 @pytest.mark.parametrize(
-    "debug,is_instance_admin,namespace_id,namespace_role,expected",
+    "debug,is_instance_admin,is_course_admin,namespace_id,namespace_role,expected",
     [
         # Debug mode always grants edit access.
-        (True, False, None, None, True),
+        (True, False, False, None, None, True),
         # Instance admin can edit any course.
-        (False, True, None, None, True),
-        (False, True, 5, None, True),
+        (False, True, False, None, None, True),
+        (False, True, False, 5, None, True),
+        # Direct course admins need no namespace membership.
+        (False, False, True, None, None, True),
+        (False, False, True, 5, None, True),
         # Namespace admin of the course's namespace can edit.
-        (False, False, 5, "namespace_admin", True),
+        (False, False, False, 5, "namespace_admin", True),
         # A non-admin role in the namespace (e.g. program manager) cannot edit.
-        (False, False, 5, "program_manager", False),
+        (False, False, False, 5, "program_manager", False),
         # No role resolved in the namespace cannot edit.
-        (False, False, 5, None, False),
-        # Course without a namespace is not editable by non-instance-admins,
-        # even if some role string leaks through.
-        (False, False, None, "namespace_admin", False),
+        (False, False, False, 5, None, False),
+        # Namespace admin access only applies to courses in a namespace.
+        (False, False, False, None, "namespace_admin", False),
     ],
     ids=[
         "debug_always_true",
         "instance_admin_no_namespace",
         "instance_admin_with_namespace",
+        "course_admin_no_namespace",
+        "course_admin_without_namespace_access",
         "namespace_admin",
         "non_admin_namespace_role",
         "no_namespace_role",
         "no_namespace_id",
     ],
 )
-def test_can_edit_course(debug, is_instance_admin, namespace_id, namespace_role, expected):
+def test_can_edit_course(
+    debug: bool,
+    is_instance_admin: bool,
+    is_course_admin: bool,
+    namespace_id: int | None,
+    namespace_role: str | None,
+    expected: bool,
+) -> None:
     app = MagicMock()
     app.debug = debug
 
@@ -126,6 +134,7 @@ def test_can_edit_course(debug, is_instance_admin, namespace_id, namespace_role,
         can_edit_course(
             app,
             is_instance_admin=is_instance_admin,
+            is_course_admin=is_course_admin,
             namespace_id=namespace_id,
             namespace_role=namespace_role,
         )
@@ -133,99 +142,37 @@ def test_can_edit_course(debug, is_instance_admin, namespace_id, namespace_role,
     )
 
 
-def _course(namespace_id):
-    course = MagicMock()
-    course.namespace_id = namespace_id
-    return course
-
-
-ADMIN_NAMESPACE_ID = 5
-NON_ADMIN_NAMESPACE_ID = 7
-
-
-def test_get_courses_populates_can_edit_and_edit_url(app, monkeypatch):
-    """get_courses must attach can_edit / edit_url mirroring edit_course()."""
-    # url_for is exercised without a full app; stub it to a stable value.
+@pytest.mark.parametrize("instance_admin", [False, True])
+def test_get_courses_uses_only_list_entries(app: Any, monkeypatch: pytest.MonkeyPatch, instance_admin: bool) -> None:
     monkeypatch.setattr("manytask.utils.flask.url_for", lambda endpoint, **kw: f"/{endpoint}")
-
-    app.debug = False
-    app.storage_api.check_if_instance_admin.return_value = False
-    # User is a namespace admin only for ADMIN_NAMESPACE_ID.
-    app.storage_api.get_user_courses_names_with_statuses.return_value = [
-        ("editable", CourseStatus.IN_PROGRESS),
-        ("readonly", CourseStatus.IN_PROGRESS),
-        ("no_namespace", CourseStatus.IN_PROGRESS),
+    app.storage_api.check_if_instance_admin.return_value = instance_admin
+    app.storage_api.get_visible_courses.return_value = [
+        CourseListEntry("editable", CourseStatus.IN_PROGRESS, 5, "ns-5", namespace_role="namespace_admin"),
+        CourseListEntry("readonly", CourseStatus.IN_PROGRESS, 7, "ns-7", namespace_role="program_manager"),
+        CourseListEntry("no_namespace", CourseStatus.IN_PROGRESS, None, None),
+        CourseListEntry("managed", CourseStatus.IN_PROGRESS, 7, "ns-7", True, "program_manager"),
+        CourseListEntry("hidden", CourseStatus.HIDDEN, None, None, True),
     ]
 
-    courses = {
-        "editable": _course(ADMIN_NAMESPACE_ID),
-        "readonly": _course(NON_ADMIN_NAMESPACE_ID),
-        "no_namespace": _course(None),
-    }
-    app.storage_api.get_course.side_effect = lambda name: courses[name]
-
-    def get_namespace_by_id(namespace_id, _username):
-        namespace = MagicMock()
-        namespace.slug = f"ns-{namespace_id}"
-        role = "namespace_admin" if namespace_id == ADMIN_NAMESPACE_ID else "program_manager"
-        return namespace, role
-
-    app.storage_api.get_namespace_by_id.side_effect = get_namespace_by_id
-
     with app.test_request_context():
-        from flask import session
-
         session["manytask"] = {"username": TEST_USERNAME}
         result = get_courses(app)
 
+    assert app.storage_api.method_calls == [
+        call.check_if_instance_admin(TEST_USERNAME),
+        call.get_visible_courses(TEST_USERNAME, is_instance_admin=instance_admin),
+    ]
     by_name = {c["name"]: c for c in result}
+    assert by_name["managed"]["can_edit"] is True
+    assert by_name["hidden"]["can_edit"] is True
     assert by_name["editable"]["can_edit"] is True
     assert by_name["editable"]["namespace_slug"] == "ns-5"
     assert by_name["editable"]["namespace_url"] == "/instance_admin.namespace_panel"
     assert by_name["editable"]["edit_url"] == "/instance_admin.edit_course"
-    assert by_name["readonly"]["can_edit"] is False
+    assert by_name["readonly"]["can_edit"] is instance_admin
     assert by_name["readonly"]["namespace_slug"] == "ns-7"
-    assert by_name["readonly"]["namespace_url"] == ""
-    assert by_name["no_namespace"]["can_edit"] is False
+    expected_url = "/instance_admin.namespace_panel" if instance_admin else ""
+    assert by_name["readonly"]["namespace_url"] == by_name["managed"]["namespace_url"] == expected_url
+    assert by_name["no_namespace"]["can_edit"] is instance_admin
     assert by_name["no_namespace"]["namespace_slug"] == ""
     assert by_name["no_namespace"]["namespace_url"] == ""
-
-
-def test_get_courses_instance_admin_can_edit_all(app, monkeypatch):
-    monkeypatch.setattr("manytask.utils.flask.url_for", lambda endpoint, **kw: f"/{endpoint}")
-
-    app.debug = False
-    app.storage_api.check_if_instance_admin.return_value = True
-    app.storage_api.get_all_courses_names_with_statuses.return_value = [
-        ("some_course", CourseStatus.HIDDEN),
-    ]
-    app.storage_api.get_course.return_value = _course(None)
-
-    with app.test_request_context():
-        from flask import session
-
-        session["manytask"] = {"username": TEST_USERNAME}
-        result = get_courses(app)
-
-    assert len(result) == 1
-    # Instance admin edits even a course without a namespace.
-    assert result[0]["can_edit"] is True
-
-
-def test_get_courses_instance_admin_links_namespace(app, monkeypatch):
-    monkeypatch.setattr("manytask.utils.flask.url_for", lambda endpoint, **kw: f"/{endpoint}/{kw.get('namespace_id')}")
-
-    app.storage_api.check_if_instance_admin.return_value = True
-    app.storage_api.get_all_courses_names_with_statuses.return_value = [("some_course", CourseStatus.IN_PROGRESS)]
-    app.storage_api.get_course.return_value = _course(ADMIN_NAMESPACE_ID)
-    namespace = MagicMock()
-    namespace.slug = "ns-5"
-    app.storage_api.get_namespace_by_id.return_value = (namespace, None)
-
-    with app.test_request_context():
-        from flask import session
-
-        session["manytask"] = {"username": TEST_USERNAME}
-        result = get_courses(app)
-
-    assert result[0]["namespace_url"] == "/instance_admin.namespace_panel/5"
