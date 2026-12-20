@@ -113,14 +113,32 @@ def check_course_creation_namespace_permission(
     return namespace, role, None, None
 
 
-def get_course_creation_conflict(storage_api: "StorageApi", course_name: str, course_group: str) -> str | None:
+def get_course_creation_conflict(
+    storage_api: "StorageApi",
+    course_name: str,
+    course_group: str,
+    *,
+    sourcecraft_repos: tuple[str, str] | None = None,
+) -> str | None:
     """Reject registered courses before touching reusable RMS resources."""
     if storage_api.get_course_id_by_name(course_name) is not None:
         return f"Course with name '{course_name}' already exists"
+    if sourcecraft_repos is not None and not course_group:
+        return "SourceCraft course prefix is required"
     for name, _ in storage_api.get_all_courses_names_with_statuses():
         course = storage_api.get_course(name)
-        if course is not None and course.gitlab_course_group == course_group:
-            return f"Course group '{course_group}' is already used by another course"
+        if course is None:
+            continue
+        if course.gitlab_course_group == course_group:
+            label = "SourceCraft course prefix" if sourcecraft_repos is not None else "Course group"
+            return f"{label} '{course_group}' is already used by another course"
+        # Older SourceCraft courses were saved with an empty group, so check the actual resources too.
+        if sourcecraft_repos is not None:
+            public_repo, students_prefix = sourcecraft_repos
+            if public_repo and course.gitlab_course_public_repo == public_repo:
+                return f"Public repository '{public_repo}' is already used by another course"
+            if students_prefix and course.gitlab_course_students_group == students_prefix:
+                return f"Students prefix '{students_prefix}' is already used by another course"
     return None
 
 
