@@ -1,10 +1,11 @@
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -14,12 +15,14 @@ from alembic import command
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
+from flask import Response
+from flask import session as flask_session
 from psycopg2.errors import DuplicateColumn, DuplicateTable, UndefinedTable, UniqueViolation
-from sqlalchemy import event
-from sqlalchemy.exc import IntegrityError, NoResultFound, ProgrammingError
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, event, inspect
+from sqlalchemy.exc import DataError, IntegrityError, NoResultFound, ProgrammingError
+from sqlalchemy.orm import Session, sessionmaker
 
-from manytask.abstract import StudentCourseScores, TaskScore
+from manytask.abstract import StudentCourseScores, SubmissionReport, TaskScore
 from manytask.api import bp as api_bp
 from manytask.config import (
     ManytaskConfig,
@@ -47,6 +50,7 @@ from manytask.models import (
     Grade,
     Namespace,
     PrimaryFormula,
+    Submission,
     Task,
     TaskGroup,
     User,
@@ -54,6 +58,9 @@ from manytask.models import (
     UserOnNamespace,
     UserOnNamespaceRole,
 )
+from manytask.utils.flask import get_courses
+from manytask.verdict import SubmissionVerdict
+from manytask.web import course_bp, instance_admin_bp
 from tests.constants import (
     BONUS_GROUP,
     BONUS_SCORE,
@@ -86,7 +93,7 @@ from tests.constants import (
     TEST_USERNAME_2,
     USER_EXPECTED,
 )
-from tests.helpers import make_flask_app
+from tests.helpers import make_flask_app, register_rms_user
 
 
 class TestException(Exception):
@@ -867,6 +874,8 @@ def test_store_score(db_api_with_initialized_first_course, session):
 
     assert_counts(session, users=USER_EXPECTED, user_on_course=0)
 
+    db_api_with_initialized_first_course.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
+
     assert (
         db_api_with_initialized_first_course.store_score(
             FIRST_COURSE_NAME, TEST_USERNAME, "not_exist_task", update_func(1)
@@ -909,9 +918,188 @@ def test_store_score(db_api_with_initialized_first_course, session):
     )
 
 
+@pytest.fixture
+def submission_app(db_api_with_initialized_first_course: DataBaseApi, session: Session) -> Any:
+    db_api = db_api_with_initialized_first_course
+    create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
+    course = session.query(Course).filter_by(name=FIRST_COURSE_NAME).one()
+    course.status = CourseStatus.IN_PROGRESS
+    session.commit()
+    # Give API calls their own transactions while retaining this fixture's outer transaction.
+    db_api._session_create = sessionmaker(bind=session.get_bind(), join_transaction_mode="create_savepoint")
+    app = make_flask_app(api_bp)
+    app.storage_api = db_api
+    app.rms_api = MockRmsApi("https://gitlab.test.com")
+    user = session.query(User).filter_by(username=TEST_USERNAME).one()
+    register_rms_user(app, user)
+    app.rms_api.users_by_username[user.username] = app.rms_api.users[user.rms_id]
+    return app
+
+
+def _post_submission(
+    app: Any, *, verdict: str | None = "OK", score: str | None = None, task_name: str = "task_0_0"
+) -> Response:
+    course = app.storage_api.get_course(FIRST_COURSE_NAME)
+    data = {
+        "username": TEST_USERNAME,
+        "task": task_name,
+        "check_deadline": "False",
+        "submit_time": "2026-11-15 10:20:30+0530",
+    }
+    if verdict is not None:
+        data["verdict"] = verdict
+    if score is not None:
+        data["score"] = score
+    return app.test_client().post(
+        f"/api/{FIRST_COURSE_NAME}/report",
+        data=data,
+        headers={"Authorization": f"Bearer {course.token}"},
+    )
+
+
+def test_report_keeps_every_attempt_and_default_verdict(submission_app: Any, session: Session) -> None:
+    best_score = 90
+    attempts = [("OK", "90"), ("FAIL", None), ("OK", "30"), ("FAIL", "unavailable"), (None, "50")]
+    for verdict, score in attempts:
+        response = _post_submission(submission_app, verdict=verdict, score=score)
+        assert response.status_code == HTTPStatus.OK
+        assert response.json["score"] == best_score
+    session.expire_all()
+    submissions = session.query(Submission).order_by(Submission.id).all()
+    assert [submission.verdict for submission in submissions] == ["OK", "FAIL", "OK", "FAIL", "OK"]
+    assert [submission.score for submission in submissions] == [90, None, 30, None, 50]
+    assert [submission.applied_score for submission in submissions] == [90, None, 90, None, 90]
+    assert len({submission.id for submission in submissions}) == len(attempts)
+    for submission in submissions:
+        assert submission.user_on_course.user.username == TEST_USERNAME
+        assert submission.user_on_course.course.name == FIRST_COURSE_NAME
+        assert submission.task.name == "task_0_0"
+        assert submission.task.group.course_id == submission.user_on_course.course_id
+        assert submission.submit_time == datetime(2026, 11, 15, 4, 50, 30, tzinfo=timezone.utc)
+        assert submission.received_at.tzinfo is not None
+    assert session.query(Grade).one().score == best_score
+
+
+@pytest.mark.parametrize("old_score", [None, 80])
+def test_failed_submission_preserves_grade_state(submission_app: Any, session: Session, old_score: int | None) -> None:
+    db_api = submission_app.storage_api
+    if old_score is not None:
+        db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: old_score, is_solved=True)
+    membership = session.query(UserOnCourse).one()
+    membership.final_grade = 4
+    membership.final_grade_override = 5
+    session.commit()
+    grade = session.query(Grade).one_or_none()
+    previous = (grade.score, grade.is_solved, grade.last_submit_date) if grade else None
+    response = _post_submission(submission_app, verdict="FAIL", score="0.0")
+    assert response.status_code == HTTPStatus.OK
+    assert response.json["score"] == (old_score or 0)
+    session.expire_all()
+    grade = session.query(Grade).one_or_none()
+    assert ((grade.score, grade.is_solved, grade.last_submit_date) if grade else None) == previous
+    membership = session.query(UserOnCourse).one()
+    assert (membership.final_grade, membership.final_grade_override) == (4, 5)
+    assert session.query(Submission).one().verdict == "FAIL"
+
+
+@pytest.mark.parametrize("verdict", ["OK", "FAIL"])
+def test_submission_requires_existing_enrollment(submission_app: Any, session: Session, verdict: str) -> None:
+    session.delete(session.query(UserOnCourse).one())
+    session.commit()
+    response = _post_submission(submission_app, verdict=verdict, score="10")
+    assert response.status_code == HTTPStatus.NOT_FOUND
+    assert b"Student is not enrolled in this course" in response.data
+    assert session.query(UserOnCourse).count() == 0
+    assert session.query(Submission).count() == 0
+    assert session.query(Grade).count() == 0
+
+
+@pytest.mark.parametrize("payload", [{"score": "invalid"}, {"task_name": "missing-task"}])
+def test_invalid_report_does_not_create_history(submission_app: Any, session: Session, payload: dict[str, str]) -> None:
+    response = _post_submission(submission_app, **payload)
+    assert response.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND}
+    assert session.query(Submission).count() == 0
+    assert session.query(Grade).count() == 0
+
+
+def test_submission_and_score_rollback_together(submission_app: Any, session: Session) -> None:
+    db_api = submission_app.storage_api
+    old_score = 5
+    db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: old_score)
+    report = SubmissionReport(submit_time=datetime.now(timezone.utc), score=2**63)
+    # The score update itself is valid; the history insert overflows PostgreSQL's integer column.
+    with pytest.raises(DataError):
+        db_api.store_submission(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", report, lambda *_: 10)
+    session.expire_all()
+    assert session.query(Grade).one().score == old_score
+    assert session.query(Submission).count() == 0
+
+
+def test_submission_callback_failure_creates_neither_grade_nor_history(submission_app: Any, session: Session) -> None:
+    def fail_update(_flags: str, _old_score: int) -> int:
+        raise RuntimeError("Score update failed")
+
+    with pytest.raises(RuntimeError, match="Score update failed"):
+        submission_app.storage_api.store_submission(
+            FIRST_COURSE_NAME,
+            TEST_USERNAME,
+            "task_0_0",
+            SubmissionReport(submit_time=datetime.now(timezone.utc), score=10),
+            fail_update,
+        )
+    assert session.query(Submission).count() == 0
+    assert session.query(Grade).count() == 0
+
+
+def test_submission_task_is_scoped_to_enrollment_course(
+    db_api_with_two_initialized_courses: DataBaseApi,
+    session: Session,
+) -> None:
+    db_api = db_api_with_two_initialized_courses
+    create_user(db_api)
+    report = SubmissionReport(submit_time=datetime.now(timezone.utc), verdict=SubmissionVerdict.FAIL)
+    courses = {FIRST_COURSE_NAME, SECOND_COURSE_NAME}
+    for course_name in courses:
+        db_api.sync_user_on_course(course_name, TEST_USERNAME, False)
+        db_api.store_submission(course_name, TEST_USERNAME, "task_0_0", report)
+    submissions = session.query(Submission).all()
+    assert len(submissions) == len(courses)
+    assert submissions[0].task_id != submissions[1].task_id
+    assert {submission.user_on_course.course.name for submission in submissions} == {
+        FIRST_COURSE_NAME,
+        SECOND_COURSE_NAME,
+    }
+    assert all(submission.task.group.course_id == submission.user_on_course.course_id for submission in submissions)
+
+
+@pytest.mark.parametrize("parent", ["task", "membership"])
+def test_submission_deletion_follows_its_parents(submission_app: Any, session: Session, parent: str) -> None:
+    assert _post_submission(submission_app, verdict="FAIL").status_code == HTTPStatus.OK
+    submission = session.query(Submission).one()
+    session.delete(submission.task if parent == "task" else submission.user_on_course)
+    session.commit()
+    assert session.query(Submission).count() == 0
+
+
+def test_submission_migration_preserves_existing_grades(submission_app: Any, session: Session) -> None:
+    old_score = 42
+    submission_app.storage_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", lambda *_: old_score)
+    migration = import_module("manytask.migrations.versions.e4f5a6b7c8d9_add_submission_history")
+    with Operations.context(MigrationContext.configure(session.connection())):
+        migration.downgrade()
+        assert not inspect(session.connection()).has_table("submissions")
+        assert session.query(Grade).one().score == old_score
+        migration.upgrade()
+        assert inspect(session.connection()).has_table("submissions")
+        assert session.query(Submission).count() == 0
+        assert session.query(Grade).one().score == old_score
+
+
 def test_store_score_solved_status(db_api_with_initialized_first_course, session) -> None:
     db_api = db_api_with_initialized_first_course
     create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
     task = session.query(Task).filter_by(name="task_0_0").one()
     task.min_score = 50
     task.is_large = True
@@ -943,6 +1131,7 @@ def test_store_score_solved_status(db_api_with_initialized_first_course, session
 def test_database_solved_round_trip(db_api_with_initialized_first_course, session) -> None:
     db_api = db_api_with_initialized_first_course
     create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
     course = session.query(Course).one()
     course.status = CourseStatus.IN_PROGRESS
     task = session.query(Task).filter_by(name="task_0_0").one()
@@ -990,12 +1179,20 @@ def test_database_solved_round_trip(db_api_with_initialized_first_course, sessio
         assert db_api.get_effective_grade(FIRST_COURSE_NAME, TEST_USERNAME) == saved_row["grade"]
 
 
-def test_completion_flag_backfill(db_api_with_initialized_first_course, session) -> None:
+def test_completion_flag_backfill(db_api_with_initialized_first_course: DataBaseApi, session: Session) -> None:
     db_api = db_api_with_initialized_first_course
     create_user(db_api)
-    old_scores = {"task_0_0": (50, False), "task_0_1": (49, False), "task_0_2": (0, True)}
-    for task_name, (score, is_solved) in old_scores.items():
-        session.query(Task).filter_by(name=task_name).one().min_score = 50
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
+    # Each entry records the threshold, score and completion flag before the upgrade.
+    old_scores = {
+        "task_0_0": (50, 50, False),
+        "task_0_1": (50, 49, False),
+        "task_0_2": (0, 0, True),
+        "task_1_0": (0, 1, False),
+        "task_5_0": (0, 0, False),
+    }
+    for task_name, (min_score, score, is_solved) in old_scores.items():
+        session.query(Task).filter_by(name=task_name).one().min_score = min_score
         session.commit()
         db_api.store_score(
             FIRST_COURSE_NAME, TEST_USERNAME, task_name, lambda _flags, _old_score: score, is_solved=is_solved
@@ -1010,6 +1207,8 @@ def test_completion_flag_backfill(db_api_with_initialized_first_course, session)
         "task_0_0": TaskScore(50, True),
         "task_0_1": TaskScore(49, False),
         "task_0_2": TaskScore(0, True),
+        "task_1_0": TaskScore(1, True),
+        "task_5_0": TaskScore(0, False),
     }
 
 
@@ -1019,6 +1218,8 @@ def test_store_bonus_score(db_api_with_initialized_first_course, session):
     create_user(db_api_with_initialized_first_course)
 
     assert_counts(session, users=USER_EXPECTED, user_on_course=0)
+
+    db_api_with_initialized_first_course.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
 
     assert (
         db_api_with_initialized_first_course.store_score(
@@ -1043,6 +1244,7 @@ def test_store_score_bonus_task(db_api_with_initialized_first_course, session):
     expected_score = 22
 
     create_user(db_api_with_initialized_first_course)
+    db_api_with_initialized_first_course.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
 
     assert (
         db_api_with_initialized_first_course.store_score(
@@ -1079,6 +1281,7 @@ def test_store_score_with_changed_task_name(
     create_course(db_api, first_course_config, first_course_deadlines_config)
 
     create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
 
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", update_func(10))
 
@@ -1159,21 +1362,141 @@ def _create_namespace_with_course(
     return namespace
 
 
-def test_check_if_course_admin_namespace_owner(db_api_with_initialized_first_course, session):
-    """Namespace owner (creator) must be treated as a course admin."""
-    instance_admin_id = session.query(User).filter_by(username="instance_admin").one().id
+@pytest.mark.parametrize("instance_admin", [True, False])
+def test_course_list_loads_edit_flags_in_bulk(
+    db_api_with_two_initialized_courses: DataBaseApi,
+    session: Session,
+    engine: Engine,
+    edited_second_course_config: CourseConfig,
+    instance_admin: bool,
+) -> None:
+    db_api = db_api_with_two_initialized_courses
+    owner_id = session.query(User).filter_by(username="instance_admin").one().id
+    namespace = _create_namespace_with_course(session, created_by_id=owner_id)
+    db_api.edit_course(edited_second_course_config)
+    create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, True)
+    db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME, False)
+    app = make_flask_app(course_bp, instance_admin_bp)
+    app.storage_api = db_api
+    with app.test_request_context(), query_counter(engine) as counter:
+        flask_session["manytask"] = {"username": "instance_admin" if instance_admin else TEST_USERNAME}
+        courses = get_courses(app)
+
+    # One role lookup and one projection, including namespace data and course permissions.
+    expected_queries = 2
+    assert counter.value == expected_queries
+    by_name = {course["name"]: course for course in courses}
+    assert by_name[FIRST_COURSE_NAME]["can_edit"] is True
+    assert by_name[FIRST_COURSE_NAME]["namespace_slug"] == (namespace.slug if instance_admin else "")
+    assert bool(by_name[FIRST_COURSE_NAME]["namespace_url"]) is instance_admin
+    assert by_name[SECOND_COURSE_NAME]["can_edit"] is instance_admin
+
+
+def test_visible_courses_respect_namespace_and_course_roles(
+    db_api_with_two_initialized_courses: DataBaseApi, session: Session, edited_second_course_config: CourseConfig
+) -> None:
+    db_api = db_api_with_two_initialized_courses
+    create_user(db_api)
+    namespace = db_api.create_namespace("Test Namespace", "test-namespace", None, 1, TEST_USERNAME)
+    session.query(Course).filter_by(name=FIRST_COURSE_NAME).one().namespace_id = namespace.id
+    session.commit()
+    db_api.edit_course(edited_second_course_config)
+    db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME, False)
+
+    namespaces = db_api.get_admin_namespaces_with_user_counts(TEST_USERNAME, is_instance_admin=False)
+    assert [(ns.id, count) for ns, count in namespaces] == [(namespace.id, 1)]
+    courses = db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)
+    assert [(course.name, course.namespace_role) for course in courses] == [(FIRST_COURSE_NAME, "namespace_admin")]
+
+    db_api.set_course_admin_status(SECOND_COURSE_NAME, TEST_USERNAME, True)
+    courses = db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)
+    assert {course.name for course in courses} == {FIRST_COURSE_NAME, SECOND_COURSE_NAME}
+
+    user_id = session.query(User).filter_by(username=TEST_USERNAME).one().id
+    db_api.update_user_role_in_namespace(namespace.id, user_id, "program_manager")
+    assert db_api.get_admin_namespaces_with_user_counts(TEST_USERNAME, is_instance_admin=False) == []
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
+    assert [course.name for course in db_api.get_visible_courses(TEST_USERNAME, is_instance_admin=False)] == [
+        SECOND_COURSE_NAME
+    ]
+
+
+def test_namespace_authorship_does_not_grant_admin_access(
+    db_api_with_initialized_first_course: DataBaseApi, session: Session
+) -> None:
+    """Authorship alone must not grant access to a namespace or its courses."""
     create_user(db_api_with_initialized_first_course)
     user = session.query(User).filter_by(username=TEST_USERNAME).one()
 
-    _create_namespace_with_course(session, created_by_id=user.id)
+    namespace = _create_namespace_with_course(session, created_by_id=user.id)
 
-    # user is the namespace owner, so it is a course admin even without UserOnCourse
-    assert db_api_with_initialized_first_course.check_if_course_admin(FIRST_COURSE_NAME, TEST_USERNAME)
-    assert _access_levels_by_username(db_api_with_initialized_first_course.get_course_access_users(FIRST_COURSE_NAME))[
-        TEST_USERNAME
-    ] == {"namespace_admin"}
-    # unrelated user (instance admin excluded from this check via a non-owner) is not
-    assert instance_admin_id != user.id
+    assert db_api_with_initialized_first_course.get_namespace_admin_namespaces(TEST_USERNAME) == []
+    assert not db_api_with_initialized_first_course.check_if_course_admin(FIRST_COURSE_NAME, TEST_USERNAME)
+    assert TEST_USERNAME not in _access_levels_by_username(
+        db_api_with_initialized_first_course.get_course_access_users(FIRST_COURSE_NAME)
+    )
+    with pytest.raises(PermissionError):
+        db_api_with_initialized_first_course.get_namespace_by_id(namespace.id, TEST_USERNAME)
+
+
+@pytest.mark.parametrize("new_role", [None, "student", "program_manager"], ids=["remove", "student", "program_manager"])
+def test_namespace_creator_loses_admin_access_after_role_revocation(
+    db_api_with_initialized_first_course: DataBaseApi, session: Session, new_role: str | None
+) -> None:
+    db_api = db_api_with_initialized_first_course
+    create_user(db_api)
+    user = session.query(User).filter_by(username=TEST_USERNAME).one()
+    namespace = db_api.create_namespace("Test Namespace", "test-namespace", None, 1, TEST_USERNAME)
+    course = session.query(Course).filter_by(name=FIRST_COURSE_NAME).one()
+    course.namespace_id = namespace.id
+    session.commit()
+
+    assert db_api.get_namespace_users(namespace.id) == [(user.id, "namespace_admin")]
+    assert db_api.get_namespace_admin_namespaces(TEST_USERNAME) == [namespace.id]
+    assert db_api.check_if_course_admin(FIRST_COURSE_NAME, TEST_USERNAME)
+    app = make_flask_app(course_bp, instance_admin_bp)
+    app.storage_api = db_api
+    with app.test_request_context():
+        flask_session["manytask"] = {"username": TEST_USERNAME}
+        assert [course_data["name"] for course_data in get_courses(app)] == [FIRST_COURSE_NAME]
+
+        if new_role is None:
+            db_api.remove_user_from_namespace(namespace.id, user.id)
+        else:
+            db_api.update_user_role_in_namespace(namespace.id, user.id, new_role)
+
+        assert db_api.get_namespace_admin_namespaces(TEST_USERNAME) == []
+        assert not db_api.check_if_course_admin(FIRST_COURSE_NAME, TEST_USERNAME)
+        assert get_courses(app) == []
+
+    expected_levels = {"program_manager"} if new_role == "program_manager" else None
+    assert (
+        _access_levels_by_username(db_api.get_course_access_users(FIRST_COURSE_NAME)).get(TEST_USERNAME)
+        == expected_levels
+    )
+    assert session.query(Namespace).filter_by(id=namespace.id).one().created_by_id == user.id
+
+
+@pytest.mark.parametrize("remaining_role", ["instance_admin", "course_admin"])
+def test_namespace_role_revocation_preserves_independent_admin_access(
+    db_api_with_initialized_first_course: DataBaseApi, session: Session, remaining_role: str
+) -> None:
+    db_api = db_api_with_initialized_first_course
+    user, _ = add_user_on_course(session, is_course_admin=remaining_role == "course_admin")
+    if remaining_role == "instance_admin":
+        db_api.set_instance_admin_status(TEST_USERNAME, True)
+    namespace = db_api.create_namespace("Test Namespace", "test-namespace", None, 1, TEST_USERNAME)
+    session.query(Course).filter_by(name=FIRST_COURSE_NAME).one().namespace_id = namespace.id
+    session.commit()
+
+    db_api.remove_user_from_namespace(namespace.id, user.id)
+
+    assert db_api.get_namespace_admin_namespaces(TEST_USERNAME) == []
+    assert db_api.check_if_course_admin(FIRST_COURSE_NAME, TEST_USERNAME)
+    assert _access_levels_by_username(db_api.get_course_access_users(FIRST_COURSE_NAME))[TEST_USERNAME] == {
+        remaining_role
+    }
 
 
 def test_check_if_course_admin_namespace_admin_role(db_api_with_initialized_first_course, session):
@@ -1263,6 +1586,7 @@ def test_many_users(db_api_with_initialized_first_course, session):
     expected_stats_ratio = 0.5
 
     create_user(db_api_with_initialized_first_course, STUDENT_1)
+    db_api_with_initialized_first_course.sync_user_on_course(FIRST_COURSE_NAME, STUDENT_1.username, False)
 
     db_api_with_initialized_first_course.store_score(FIRST_COURSE_NAME, TEST_USERNAME_1, "task_0_0", update_func(1))
     db_api_with_initialized_first_course.store_score(
@@ -1270,6 +1594,7 @@ def test_many_users(db_api_with_initialized_first_course, session):
     )
 
     create_user(db_api_with_initialized_first_course, STUDENT_2)
+    db_api_with_initialized_first_course.sync_user_on_course(FIRST_COURSE_NAME, STUDENT_2.username, False)
 
     assert (
         db_api_with_initialized_first_course.store_score(
@@ -1301,6 +1626,8 @@ def test_many_users(db_api_with_initialized_first_course, session):
 
 def test_many_courses(db_api_with_two_initialized_courses, session):
     create_user(db_api_with_two_initialized_courses)
+    db_api_with_two_initialized_courses.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
+    db_api_with_two_initialized_courses.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME, False)
 
     db_api_with_two_initialized_courses.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", update_func(30))
     db_api_with_two_initialized_courses.store_score(SECOND_COURSE_NAME, TEST_USERNAME, "task_1_3", update_func(40))
@@ -1340,7 +1667,11 @@ def test_many_users_and_courses(db_api_with_two_initialized_courses, session):
     expected_stats_ratio = 0.5
 
     create_user(db_api_with_two_initialized_courses, STUDENT_1)
+    db_api_with_two_initialized_courses.sync_user_on_course(FIRST_COURSE_NAME, STUDENT_1.username, False)
+    db_api_with_two_initialized_courses.sync_user_on_course(SECOND_COURSE_NAME, STUDENT_1.username, False)
     create_user(db_api_with_two_initialized_courses, STUDENT_2)
+    db_api_with_two_initialized_courses.sync_user_on_course(FIRST_COURSE_NAME, STUDENT_2.username, False)
+    db_api_with_two_initialized_courses.sync_user_on_course(SECOND_COURSE_NAME, STUDENT_2.username, False)
 
     db_api_with_two_initialized_courses.store_score(FIRST_COURSE_NAME, TEST_USERNAME_1, "task_0_0", update_func(1))
     db_api_with_two_initialized_courses.store_score(
@@ -1482,6 +1813,7 @@ def test_store_score_integrity_error(db_api_with_two_initialized_courses, sessio
     session.commit()
 
     create_user(db_api_with_two_initialized_courses)
+    db_api_with_two_initialized_courses.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
 
     score = db_api_with_two_initialized_courses.store_score(
         FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", update_func(1)
@@ -1493,6 +1825,7 @@ def test_store_score_integrity_error(db_api_with_two_initialized_courses, sessio
 
 def test_store_score_update_error(db_api_with_two_initialized_courses, session):
     create_user(db_api_with_two_initialized_courses)
+    db_api_with_two_initialized_courses.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
 
     def failing_update(_, score):
         raise ValueError("Update failed")
@@ -1643,6 +1976,7 @@ def test_set_course_admin_status_preserves_enrollment_data(
 ) -> None:
     db_api = db_api_with_initialized_first_course
     create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
     score = 10
     grade_override = 5
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_0_0", update_func(score), is_solved=True)
@@ -2347,7 +2681,8 @@ def test_grade_config_estimation_with_removing_grade(
         ("get_stats", {"course_name": FIRST_COURSE_NAME}),
         ("get_groups", {"course_name": FIRST_COURSE_NAME, "enabled": True, "started": True}),
         ("get_user_courses_names_with_statuses", {"username": TEST_USERNAME_1}),
-        ("get_courses_where_course_admin", {"username": TEST_USERNAME_1}),
+        ("get_visible_courses", {"username": TEST_USERNAME_1, "is_instance_admin": False}),
+        ("get_visible_courses", {"username": "instance_admin", "is_instance_admin": True}),
     ],
 )
 def test_constant_queries(  # noqa: PLR0913
@@ -2370,8 +2705,8 @@ def test_constant_queries(  # noqa: PLR0913
     session.commit()
 
     create_user(db_api, STUDENT_1)
-    db_api.store_score(FIRST_COURSE_NAME, STUDENT_1.username, "task_0_0", update_func(1))
     db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME_1, True)
+    db_api.store_score(FIRST_COURSE_NAME, STUDENT_1.username, "task_0_0", update_func(1))
 
     with query_counter(engine) as counter:
         method(**method_kwargs)
@@ -2384,15 +2719,15 @@ def test_constant_queries(  # noqa: PLR0913
     session.commit()
 
     # Register 1st student on 2nd course
-    db_api.store_score(SECOND_COURSE_NAME, STUDENT_1.username, "task_0_0", update_func(1))
     db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME_1, True)
+    db_api.store_score(SECOND_COURSE_NAME, STUDENT_1.username, "task_0_0", update_func(1))
 
     # Setup 2nd student and register on both courses
     create_user(db_api, STUDENT_2)
-    db_api.store_score(FIRST_COURSE_NAME, STUDENT_2.username, "task_0_0", update_func(1))
     db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME_2, True)
-    db_api.store_score(SECOND_COURSE_NAME, STUDENT_2.username, "task_0_0", update_func(1))
+    db_api.store_score(FIRST_COURSE_NAME, STUDENT_2.username, "task_0_0", update_func(1))
     db_api.sync_user_on_course(SECOND_COURSE_NAME, TEST_USERNAME_2, True)
+    db_api.store_score(SECOND_COURSE_NAME, STUDENT_2.username, "task_0_0", update_func(1))
 
     with query_counter(engine) as counter:
         method(**method_kwargs)
@@ -2429,7 +2764,9 @@ def test_store_score_marks_large_task_solved(
         first_course_grade_config,
     )
     create_user(db_api, STUDENT_1)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, STUDENT_1.username, False)
     create_user(db_api, STUDENT_2)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, STUDENT_2.username, False)
 
     # below min_score: not solved; regular tasks are never marked
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME_1, large_task, _set_value(20))
@@ -2464,6 +2801,7 @@ def test_store_score_marks_large_task_solved(
 def test_store_zero_score_does_not_mark_large_task_solved(db_api_with_initialized_first_course):
     db_api = db_api_with_initialized_first_course
     create_user(db_api)
+    db_api.sync_user_on_course(FIRST_COURSE_NAME, TEST_USERNAME, False)
 
     # task_5_0 is large with min_score 0: zero score must not be remembered as solved
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_5_0", _set_value(0))

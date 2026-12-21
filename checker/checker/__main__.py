@@ -351,7 +351,7 @@ def _parse_timestamp(
     default=None,
     envvar=["CI_MERGE_REQUEST_DIFF_BASE_SHA", "CI_COMMIT_BEFORE_SHA"],
     show_envvar=True,
-    help="Commit to detect changes from (last_commit_changes), "
+    help="Commit to detect file changes and task names in commit messages from, "
     "e.g. branch state before the push; defaults to HEAD~1",
 )
 @click.option("--no-clean", is_flag=True, help="Clean or not check tmp folders")
@@ -522,6 +522,17 @@ def export(
     verbose_copy: bool,
 ) -> None:
     """Export tasks from reference to public repository."""
+    source = reference_root.resolve()
+    target = export_root.resolve()
+    # Directory identity also catches aliases on case-insensitive filesystems.
+    if target.exists() and any(
+        target.samefile(directory) for directory in (source, *source.parents)
+    ):
+        raise click.BadParameter(
+            "must not be the source directory or one of its parents",
+            param_hint="EXPORT_ROOT",
+        )
+
     # get configs paths
     course_config_path = reference_root / CHECKER_CONFIG
     manytask_config_path = reference_root / MANYTASK_CONFIG

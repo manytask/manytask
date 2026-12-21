@@ -7,8 +7,17 @@ default_parameters:
   run_testing: true
 structure:
   ignore_patterns: [".git", ".idea", "__pycache__", "*.pyc"]
-  public_patterns: ["*", ".gitignore", ".gitlab-ci-students.yml"]
-  private_patterns: [".*", "test_private.py", "data_private"]
+  # Ordinary files are exported by default. Public patterns override private ones.
+  public_patterns:
+    - ".gitignore"
+    - ".gitlab-ci.yml"           # Student grading pipeline in course-template
+    - ".gitlab-ci-students.yml"  # Alternative student pipeline filename
+    - ".checker.yml"
+    - ".manytask.yml"
+    - ".group.yml"
+    - ".task.yml"
+    - ".tasks.yml"
+  private_patterns: [".*", "*private*", "*.docker"]
 export:
   destination: https://git.example.com/course/public-repo
   default_branch: main

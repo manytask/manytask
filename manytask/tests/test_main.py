@@ -2,6 +2,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from dotenv import load_dotenv
 
 from manytask.main import CustomFlask, create_app
@@ -50,7 +51,7 @@ def mock_env(monkeypatch, postgres_container):
     set_if_missing("TESTING", "true")
     set_if_missing("MANYTASK_COURSE_TOKEN", "test_token")
 
-    set_if_missing("RMS", "mock")
+    monkeypatch.setenv("RMS", "mock")
 
     set_if_missing("GITLAB_URL", "https://gitlab.com")
     set_if_missing("GITLAB_ADMIN_TOKEN", "test_admin_token")
@@ -98,6 +99,38 @@ def test_create_app_debug(mock_env):
     assert isinstance(app, CustomFlask)
     assert app.debug is True
     assert app.testing == os.getenv("TESTING")
+
+
+@pytest.mark.parametrize("version", ["18.7.0", "18.11.3-ee", "19.0.0-ce.0"])
+def test_gitlab_startup_accepts_supported_version(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    monkeypatch.setenv("RMS", "gitlab")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "test")
+    with (
+        patch("gitlab.Gitlab.http_get", return_value={"version": version}) as get,
+        patch("manytask.main._database_storage_setup"),
+    ):
+        create_app()
+    get.assert_called_once_with("/version", timeout=10)
+
+
+@pytest.mark.parametrize(
+    ("response", "error"),
+    [
+        ({"version": "18.6.10-ee"}, r"Found GitLab 18.6.10-ee.*18\.7.*Planner"),
+        ({}, "unrecognized version"),
+        ({"version": "unknown"}, "unrecognized version"),
+        (requests.ConnectionError(), "Check GITLAB_URL, GITLAB_ADMIN_TOKEN"),
+    ],
+)
+def test_gitlab_startup_rejects_unverified_version(
+    monkeypatch: pytest.MonkeyPatch, response: dict[str, str] | Exception, error: str
+) -> None:
+    monkeypatch.setenv("RMS", "gitlab")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "test")
+    with patch("gitlab.Gitlab.http_get", side_effect=[response]), patch("manytask.main._database_storage_setup") as db:
+        with pytest.raises(RuntimeError, match=error):
+            create_app()
+    db.assert_not_called()
 
 
 def test_create_app_missing_secret_key(mock_env):
