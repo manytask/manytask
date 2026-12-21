@@ -1,6 +1,7 @@
 import logging
 import re
 import secrets
+from collections import Counter
 from http import HTTPStatus
 
 import gitlab
@@ -138,17 +139,13 @@ def healthcheck() -> ResponseReturnValue:
 @root_bp.route("/", methods=["GET"])
 @requires_auth
 def index() -> ResponseReturnValue:
-
-    from .utils.flask import check_if_user_has_namespaces_to_admin
-
     app: CustomFlask = current_app  # type: ignore
-
-    courses = get_courses(app)
-
-    can_create_courses = check_if_user_has_namespaces_to_admin(app)
     is_instance_admin = check_if_current_user_is_instance_admin(app)
     username = "guest" if app.debug else session["manytask"]["username"]
-    admin_namespaces = _get_admin_namespaces(app, username, is_instance_admin) if can_create_courses else []
+    courses = get_courses(app, is_instance_admin=is_instance_admin)
+    # Administrators already see every course in the namespaces they manage.
+    course_counts = Counter(str(course["namespace_slug"]) for course in courses)
+    admin_namespaces = _get_admin_namespaces(app, username, is_instance_admin, course_counts)
 
     return render_template(
         "courses.html",
@@ -157,24 +154,19 @@ def index() -> ResponseReturnValue:
         courses=courses,
         admin_namespaces=admin_namespaces,
         status_order=[status.value for status in CourseStatus],
-        can_create_courses=can_create_courses,
+        can_create_courses=is_instance_admin or bool(admin_namespaces),
         is_instance_admin=is_instance_admin,
         username=username,
     )
 
 
-def _get_admin_namespaces(app: CustomFlask, username: str, is_instance_admin: bool) -> list[dict[str, str | int]]:
+def _get_admin_namespaces(
+    app: CustomFlask, username: str, is_instance_admin: bool, course_counts: Counter[str]
+) -> list[dict[str, str | int]]:
     """Build namespace table data visible to the current administrator."""
-    if is_instance_admin:
-        namespaces_with_roles = [(namespace, "instance_admin") for namespace in app.storage_api.get_all_namespaces()]
-    else:
-        namespaces_with_roles = app.storage_api.get_user_namespaces(username)
-
+    namespaces = app.storage_api.get_admin_namespaces_with_user_counts(username, is_instance_admin=is_instance_admin)
     namespace_data = []
-    for namespace, role in namespaces_with_roles:
-        if role not in ("instance_admin", "namespace_admin"):
-            continue
-
+    for namespace, users_count in namespaces:
         namespace_data.append(
             {
                 "id": namespace.id,
@@ -183,8 +175,8 @@ def _get_admin_namespaces(app: CustomFlask, username: str, is_instance_admin: bo
                 "slug": namespace.slug,
                 "description": namespace.description or "",
                 "gitlab_group_id": namespace.gitlab_group_id,
-                "users_count": len(app.storage_api.get_namespace_users(namespace.id)),
-                "courses_count": len(app.storage_api.get_namespace_courses(namespace.id)),
+                "users_count": users_count,
+                "courses_count": course_counts[namespace.slug],
             }
         )
 
@@ -609,10 +601,8 @@ def not_ready(course_name: str) -> ResponseReturnValue:
     if course.status != CourseStatus.CREATED:
         return redirect(url_for("course.course_page", course_name=course_name))
 
-    username = "guest" if app.debug else session.get("manytask", {}).get("username")
-    can_edit_course = bool(username) and has_role(
-        username, ["instance_admin", "namespace_admin"], app, course_name=course_name
-    )
+    username = session.get("manytask", {}).get("username")
+    can_edit_course = app.debug or bool(username and app.storage_api.check_if_course_admin(course_name, username))
 
     return render_template(
         "not_ready.html",
@@ -741,8 +731,11 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
         use_template = request.form.get("use_course_template") == "on"
         template_language = request.form.get("template_language", "").strip()
 
-        # Both repository fields contain full paths; the RMS receives the private path relative to the course group.
-        gitlab_course_group_full_path = "/".join(gitlab_course_public_repo.split("/")[:-1])
+        # SourceCraft uses flat repository names. Only GitLab has a parent group in the public repo path.
+        is_sourcecraft = app.app_config.rms == "sourcecraft"
+        gitlab_course_group_full_path = (
+            gitlab_course_group if is_sourcecraft else gitlab_course_public_repo.rpartition("/")[0]
+        )
         if create_private_repo:
             private_repo_error = _private_repo_form_error(
                 app.app_config.rms,
@@ -761,10 +754,12 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
                     labels=app.create_course_labels,
                 )
 
-        # Compute full path for course group from public repo path
-        # e.g., "hse4-namespace/hse4-this-is-hell-3/public-2025-fall" -> "hse4-namespace/hse4-this-is-hell-3"
-        private_repo_path = private_repo_full_path.removeprefix(f"{gitlab_course_group_full_path}/")
-        conflict = get_course_creation_conflict(app.storage_api, course_name, gitlab_course_group_full_path)
+        conflict = get_course_creation_conflict(
+            app.storage_api,
+            course_name,
+            gitlab_course_group_full_path,
+            sourcecraft_repos=(gitlab_course_public_repo, gitlab_course_students_group) if is_sourcecraft else None,
+        )
         if conflict is not None:
             return render_template(
                 app.create_course_template,
@@ -799,7 +794,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             if create_private_repo:
                 app.rms_api.create_private_repo(
                     gitlab_course_group_full_path,
-                    private_repo_path,
+                    private_repo_full_path.removeprefix(f"{gitlab_course_group_full_path}/"),
                     gitlab_course_public_repo,
                     gitlab_course_students_group,
                     course_name,
@@ -834,11 +829,7 @@ def create_course() -> ResponseReturnValue:  # noqa: PLR0911
             token=course_token,
             show_allscores=request.form.get("show_allscores", "off") == "on",
             links=(
-                {
-                    "Private repository": (
-                        f"{app.app_config.gitlab_oauth_url}/{gitlab_course_group_full_path}/{private_repo_path}"
-                    )
-                }
+                {"Private repository": f"{app.app_config.gitlab_oauth_url}/{private_repo_full_path}"}
                 if create_private_repo
                 else {}
             ),

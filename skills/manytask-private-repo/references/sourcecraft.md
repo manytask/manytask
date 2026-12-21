@@ -13,7 +13,7 @@ that affect integration and continue local task preparation in parallel.
 | File or setting | Use for a SourceCraft course |
 | --- | --- |
 | `.manytask.yml` | Use the registered `settings.course_name`. On the Advent-compatible schema, `settings.gitlab_base_url` is the SourceCraft web URL, `public_repo` is the organization-relative assignment slug, and `students_group` is the student repository prefix. Confirm these legacy field names against the deployed Manytask version. The SourceCraft RMS creates repositories named `<prefix>-<normalized-username>`. |
-| `.manytask.yml` → `ui.task_url_template` | Check the URL with a real student. For tasks stored as Markdown in a shared group directory, use `https://sourcecraft.dev/<org>/<prefix>-$USER_NAME/browse/<task-root>/$GROUP_NAME/$TASK_NAME.md?rev=<branch>`, adjusted to the actual statement layout. Use the private student's URL or the public assignment URL according to the course design. |
+| `.manytask.yml` → `ui.task_url_template` | [Link tasks to student repositories](#link-tasks-to-student-repositories) using the exported layout. Use the assignment repository when the course explicitly targets public statements. Check the link with a real student account. |
 | `.checker.yml` | Use the assignment Git clone URL (`https://git.sourcecraft.dev/<org>/<public-repo>.git` for SourceCraft HTTPS), actual export branch and template mode. Remove provider-specific push options inherited from GitLab. Add `last_commit_changes` and `skip_unchanged_tasks: allow_change` when grading changed solutions. The grader gets the trusted configuration from the private reference. |
 | `.sourcecraft/ci.yaml` | Private verification, image build, export, config upload and shared grading. Use `MANYTASK_API_URL=https://<manytask-host>/api/<course-slug>` to derive `/update_config` and `/report`. |
 | `.sourcecraft.public/ci.yaml` | Source of the small dispatcher installed by the release job as `.sourcecraft/ci.yaml` in the assignment repository. If requested, export a separate student-facing `AGENTS.md` that tutors with hints and debugging help. Use the Advent course as an example and install it after the export. |
@@ -26,6 +26,38 @@ If the Advent course is available, compare its two CI files, `.checker.yml`, `ba
 course-specific names and settings. Pin a compatible checker release in the
 image and use the same release for local acceptance. Advent used 26.2.1, with
 `checker grade --base-ref`, `skip_unchanged_tasks` and `run_pytest`.
+
+## Link tasks to student repositories
+
+For a task folder directly inside a group, set one template under the
+top-level `ui` key in `.manytask.yml`. Keep any existing `ui.links`.
+
+```yaml
+ui:
+  task_url_template: https://sourcecraft.dev/<org>/<prefix>-$USER_NAME/browse/$GROUP_NAME/$TASK_NAME?rev=<branch>
+```
+
+Fill in the SourceCraft organization, student repository prefix
+(`settings.students_group`) and student branch. Leave `$USER_NAME`,
+`$GROUP_NAME` and `$TASK_NAME` literal for Manytask. For SourceCraft, Manytask
+normalizes the username for the repository slug and takes the group and task
+names from `group` and `task` in `deadlines.schedule`. Use a quoted heredoc
+when writing YAML from a shell so it preserves the dollar signs.
+
+Choose the path after `/browse/` from the assignment export. Keep the
+`?rev=<branch>` suffix in each case.
+
+| Exported statement | Path in the template |
+| --- | --- |
+| `01_basics/01_sum/README.md` | `$GROUP_NAME/$TASK_NAME` |
+| `01_basics/tasks/01_sum/README.md` | `$GROUP_NAME/tasks/$TASK_NAME` |
+| `problems/01_basics/01_sum.md` | `problems/$GROUP_NAME/$TASK_NAME.md` |
+
+For links to public statements, replace `<prefix>-$USER_NAME` with the
+assignment slug and use its branch. When migrating an existing course,
+review each task's `url` before removing it. Manytask uses an explicit
+`url` as written, without substituting template variables. Keep it for
+intentional exceptions such as several tasks sharing one folder.
 
 ## Configure the service connection, registry and course secret
 
@@ -179,6 +211,11 @@ inputs. [SourceCraft triggers](https://sourcecraft.dev/portal/docs/ru/sourcecraf
    mkdir -p "$preview/.sourcecraft"
    cp .sourcecraft.public/ci.yaml "$preview/.sourcecraft/ci.yaml"
    ```
+
+   Render each exported task's link with a sample normalized username and
+   the scheduled group and task names. Check the repository slug, branch
+   and target folder or file against the export. Flag unexpected per-task
+   `url` overrides and verify intentional exceptions separately.
 
    Inspect the actual assignment tree for statements, stubs, fixtures, public
    tests and local instructions. Compare task modules with their `.template`

@@ -13,10 +13,12 @@ from flask import Flask, render_template, url_for
 from flask.testing import FlaskClient
 from flask_wtf import CSRFProtect
 from sqlalchemy.exc import NoResultFound
+from werkzeug.test import TestResponse
 
 from manytask.abstract import (
     AuthenticatedUser,
     CourseAccessUser,
+    CourseListEntry,
     RmsApiException,
     StoredUser,
     StudentCourseScores,
@@ -196,11 +198,14 @@ def mock_storage_api(mock_course):  # noqa: C901
     class MockStorageApi(MockStorageApiBase):
         @staticmethod
         def get_all_courses_names_with_statuses():
-            return [("test_course_names", CourseStatus.CREATED)]
+            return [(mock_course.course_name, mock_course.status)]
+
+        def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+            return [CourseListEntry(mock_course.course_name, mock_course.status, None, None, self.course_admin)]
 
         @staticmethod
-        def get_user_courses_names_with_statuses(_username):
-            return [("test_course_names", CourseStatus.CREATED)]
+        def get_admin_namespaces_with_user_counts(username: str, *, is_instance_admin: bool) -> list[tuple[Any, int]]:
+            return []
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -235,7 +240,7 @@ def mock_storage_api(mock_course):  # noqa: C901
             course_admin: bool,
         ) -> None:
             self.stored_user.username = username
-            self.course_admin = self.course_admin or self.stored_user.instance_admin
+            self.course_admin = self.course_admin or course_admin
 
         @staticmethod
         def get_groups(*_args, **_kwargs):
@@ -254,7 +259,7 @@ def mock_storage_api(mock_course):  # noqa: C901
             return self.stored_user.instance_admin
 
         def check_if_course_admin(self, _course_name, _username):
-            return self.course_admin
+            return self.course_admin or self.stored_user.instance_admin
 
         def get_course_access_users(self, _course_name):
             levels = []
@@ -402,6 +407,30 @@ def test_profile_update_falls_back_to_course_list(
 
     assert response.status_code == HTTPStatus.FOUND
     assert response.location == "/"
+
+
+@pytest.mark.parametrize("page", ["", "database"])
+@pytest.mark.parametrize("instance_admin", [False, True])
+@pytest.mark.parametrize("course_admin", [False, True])
+def test_visiting_course_preserves_only_explicit_course_admin_rights(
+    app: Any, mock_gitlab_oauth: Any, page: str, instance_admin: bool, course_admin: bool
+) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = instance_admin
+    app.storage_api.course_admin = course_admin
+
+    with app.test_client() as client:
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.get(f"/{TEST_COURSE_NAME}/{page}")
+        assert response.status_code == HTTPStatus.OK
+        assert app.storage_api.course_admin is course_admin
+
+        app.storage_api.stored_user.instance_admin = False
+        response = client.get(f"/{TEST_COURSE_NAME}/{page}")
+
+    assert response.status_code == HTTPStatus.OK
+    assert app.storage_api.check_if_course_admin(TEST_COURSE_NAME, TEST_USERNAME) is course_admin
 
 
 @pytest.mark.parametrize("page", ["", "database"])
@@ -737,17 +766,17 @@ def test_index_edit_flag_hidden_for_regular_user(app, mock_gitlab_oauth):
             response = client.get("/")
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
-            # can_edit is serialized into the embedded courses JSON; a regular
-            # user (no namespace access) can never edit.
             assert '"can_edit": true' not in body
             assert "createNamespaceModal" not in body
             assert "create-namespace.js" not in body
 
 
-def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
-    """An instance admin sees an editable course in the table data."""
+@pytest.mark.parametrize("instance_admin", [True, False], ids=["instance_admin", "course_admin"])
+def test_index_edit_flag_present_for_admin(app: Any, mock_gitlab_oauth: Any, instance_admin: bool) -> None:
+    """Both instance and course admins can edit from the table."""
     CSRFProtect(app)
-    app.storage_api.stored_user.instance_admin = True
+    app.storage_api.stored_user.instance_admin = instance_admin
+    app.storage_api.course_admin = not instance_admin
     with app.test_request_context():
         with app.test_client() as client:
             with client.session_transaction() as sess:
@@ -757,7 +786,7 @@ def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
             assert '"can_edit": true' in body
-            assert "/instance_admin/courses/test_course_names/edit" in body
+            assert f"/instance_admin/courses/{TEST_COURSE_NAME}/edit" in body
 
 
 def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oauth):
@@ -769,10 +798,12 @@ def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oaut
     namespace.description = "Namespace description"
     namespace.gitlab_group_id = 1
 
-    app.storage_api.get_namespace_admin_namespaces = lambda _username: [namespace.id]
-    app.storage_api.get_user_namespaces = lambda _username: [(namespace, "namespace_admin")]
-    app.storage_api.get_namespace_users = lambda _namespace_id: [1, 2]
-    app.storage_api.get_namespace_courses = lambda _namespace_id: [{"name": "course"}]
+    app.storage_api.get_visible_courses = lambda *args, **kwargs: [
+        CourseListEntry(
+            TEST_COURSE_NAME, CourseStatus.HIDDEN, namespace.id, namespace.slug, namespace_role="namespace_admin"
+        )
+    ]
+    app.storage_api.get_admin_namespaces_with_user_counts = lambda *args, **kwargs: [(namespace, 2)]
 
     with app.test_request_context():
         with app.test_client() as client:
@@ -787,6 +818,8 @@ def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oaut
     assert "Namespaces you administer" in body
     assert 'id="admin-namespaces-table"' in body
     assert "adminNamespacesData" in body
+    assert '"courses_count": 1' in body
+    assert '"users_count": 2' in body
     assert 'title: "Edit"' in body
     assert "Test namespace" in body
     assert "/instance_admin/namespaces/1" in body
@@ -805,9 +838,9 @@ def test_index_namespace_creation_for_instance_admin(app: Any, mock_gitlab_oauth
     namespace.gitlab_group_id = 1
 
     app.storage_api.stored_user.instance_admin = True
-    app.storage_api.get_all_namespaces = lambda: [namespace] if with_namespace else []
-    app.storage_api.get_namespace_users = lambda _namespace_id: []
-    app.storage_api.get_namespace_courses = lambda _namespace_id: []
+    app.storage_api.get_admin_namespaces_with_user_counts = lambda *args, **kwargs: (
+        [(namespace, 0)] if with_namespace else []
+    )
 
     with app.test_request_context():
         with app.test_client() as client:
@@ -827,6 +860,7 @@ def test_index_namespace_creation_for_instance_admin(app: Any, mock_gitlab_oauth
     assert "create-namespace.js" in body
     if with_namespace:
         assert "Namespaces you administer" in body
+        assert '"courses_count": 0' in body
         assert body.index('id="admin-namespaces-table"') < body.index('data-bs-target="#createNamespaceModal"')
 
 
@@ -919,10 +953,20 @@ def test_not_ready_anonymous(app, mock_course):
         with patch.object(mock_course, "status", CourseStatus.CREATED):
             response = app.test_client().get(f"/{TEST_COURSE_NAME}/not_ready")
             assert response.status_code == HTTPStatus.OK
+            assert f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"' not in response.text
 
 
-def check_admin_in_data(response, check_true):
+def test_not_ready_links_to_settings_for_course_admin(course_admin_client: FlaskClient, mock_course: Any) -> None:
+    mock_course.status = CourseStatus.CREATED
+    response = course_admin_client.get(f"/{TEST_COURSE_NAME}/not_ready")
     assert response.status_code == HTTPStatus.OK
+    assert f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"' in response.text
+
+
+def check_admin_in_data(response: TestResponse, check_true: bool) -> None:
+    assert response.status_code == HTTPStatus.OK
+    edit_link = f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"'
+    assert (edit_link in response.text) == check_true
     if check_true:
         assert b'class="adm-badge' in response.data
     else:
@@ -1527,6 +1571,29 @@ def test_enrollment_edit_link_permissions(
         assert (edit_link is not None) == can_edit
         if can_edit:
             assert edit_link.get_text(strip=True) == "Back to editing course"
+
+
+@pytest.mark.parametrize("admin_secret", [False, True])
+def test_enrollment_grants_course_admin_only_for_the_admin_secret(
+    app: Any, mock_course: Any, mock_gitlab_oauth: Any, admin_secret: bool
+) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    mock_course.token = TEST_TOKEN
+    with app.test_client() as client, patch.object(app.storage_api, "check_user_on_course", return_value=False):
+        set_session(client, build_test_session(include_manytask=True))
+        enrollment = client.get(f"/{TEST_COURSE_NAME}/create_project")
+        csrf_token = BeautifulSoup(enrollment.data, "html.parser").find("input", {"name": "csrf_token"})["value"]
+        response = client.post(
+            f"/{TEST_COURSE_NAME}/create_project",
+            data={
+                "csrf_token": csrf_token,
+                "secret": mock_course.token if admin_secret else mock_course.registration_secret,
+            },
+        )
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert app.storage_api.course_admin is admin_secret
 
 
 @pytest.mark.parametrize("closed_status", [CourseStatus.FINISHED, CourseStatus.HIDDEN])
