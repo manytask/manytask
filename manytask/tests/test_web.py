@@ -1,4 +1,6 @@
 import os
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from typing import Any
 from unittest.mock import patch
@@ -11,16 +13,26 @@ from flask import Flask, render_template, url_for
 from flask.testing import FlaskClient
 from flask_wtf import CSRFProtect
 from sqlalchemy.exc import NoResultFound
+from werkzeug.test import TestResponse
 
-from manytask.abstract import AuthenticatedUser, CourseAccessUser, RmsApiException, StudentCourseScores, TaskScore
+from manytask.abstract import (
+    AuthenticatedUser,
+    CourseAccessUser,
+    CourseListEntry,
+    RmsApiException,
+    StoredUser,
+    StudentCourseScores,
+    TaskScore,
+)
 from manytask.api import bp as api_bp
 from manytask.api import namespace_bp
+from manytask.config import ManytaskGroupConfig, ManytaskTaskConfig
 from manytask.course import CourseStatus, ProtectedBranchSettings
 from manytask.database import CourseNotEmptyError, UserIdentityConflictError
 from manytask.local_config import LocalConfig
 from manytask.mock_auth import MockAuthApi
 from manytask.mock_rms import MockRmsApi
-from manytask.web import course_bp, instance_admin_bp, root_bp
+from manytask.web import _private_repo_form_error, course_bp, instance_admin_bp, root_bp
 from tests.constants import (
     GITLAB_BASE_URL,
     TEST_CLIENT_PROFILE_SESSION_VERSION,
@@ -51,6 +63,96 @@ from tests.helpers import (
     raise_for_invalid_task,
     set_session,
 )
+
+
+@pytest.mark.parametrize(
+    ("path", "use_template", "language", "expected"),
+    [
+        ("new-course/private", False, "", None),
+        ("new-course/nested/private", False, "", None),
+        ("other-course/private", False, "", "inside the course group"),
+        ("new-course/..", False, "", "Private repository path"),
+        ("new-course/public", False, "", "different paths"),
+        ("new-course/private", True, "", "Select a supported"),
+        ("new-course/private", True, "python", None),
+    ],
+)
+def test_private_repo_form_validation(path, use_template, language, expected):
+    error = _private_repo_form_error("gitlab", path, "new-course", "new-course/public", use_template, language)
+    assert (error is None) if expected is None else expected in error
+
+
+def test_create_course_provisions_selected_private_template(app, mock_gitlab_oauth):
+    app.storage_api.stored_user.instance_admin = True
+    app.oauth = mock_gitlab_oauth
+    app.app_config.gitlab_oauth_url = GITLAB_BASE_URL
+    with (
+        app.test_client() as client,
+        patch("manytask.web.validate_csrf"),
+        patch("manytask.web.check_course_creation_namespace_permission", return_value=(None, None, None, None)),
+        patch.object(app.storage_api, "get_course_id_by_name", return_value=None, create=True),
+        patch.object(app.storage_api, "create_course", return_value=True, create=True) as create_course,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.post(
+            "/instance_admin/courses/new",
+            data={
+                "csrf_token": "test",
+                "namespace_id": "0",
+                "unique_course_name": "new-course",
+                "course_group": "new-course",
+                "course_public_repo": "new-course/public",
+                "course_students_group": "new-course/students",
+                "default_branch": "main",
+                "registration_secret": "secret",
+                "token": "token",
+                "create_private_repo": "on",
+                "private_repo_path": "new-course/materials/private",
+                "use_course_template": "on",
+                "template_language": "python",
+            },
+        )
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert app.rms_api.projects["new-course/materials/private"].visibility == "private"
+    assert app.rms_api.projects["new-course/materials/private"].ci_variables["MANYTASK_TOKEN"] == "token"
+    assert app.rms_api.projects["new-course/public"].ci_variables["MANYTASK_TOKEN"] == "token"
+    assert app.rms_api.groups["new-course/students"].ci_variables["MANYTASK_TOKEN"] == "token"
+    settings = create_course.call_args.args[0]
+    assert settings.links["Private repository"] == f"{GITLAB_BASE_URL}/new-course/materials/private"
+
+
+def test_create_course_configures_manytask_token(app: Any, mock_gitlab_oauth: Any) -> None:
+    app.storage_api.stored_user.instance_admin = True
+    app.oauth = mock_gitlab_oauth
+    with (
+        app.test_client() as client,
+        patch("manytask.web.validate_csrf"),
+        patch("manytask.web.check_course_creation_namespace_permission", return_value=(None, None, None, None)),
+        patch.object(app.storage_api, "get_course_id_by_name", return_value=None, create=True),
+        patch.object(app.storage_api, "create_course", return_value=True, create=True) as create_course,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.post(
+            "/instance_admin/courses/new",
+            data={
+                "csrf_token": "test",
+                "namespace_id": "0",
+                "unique_course_name": "new-course",
+                "course_group": "new-course",
+                "course_public_repo": "new-course/public",
+                "course_students_group": "new-course/students",
+                "default_branch": "main",
+                "registration_secret": "secret",
+                "token": "token",
+            },
+        )
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert app.rms_api.projects["new-course/public"].ci_variables["MANYTASK_TOKEN"] == "token"
+    assert app.rms_api.groups["new-course/students"].ci_variables["MANYTASK_TOKEN"] == "token"
+    settings = create_course.call_args.args[0]
+    assert settings.token == "token"
 
 
 @pytest.fixture
@@ -96,11 +198,14 @@ def mock_storage_api(mock_course):  # noqa: C901
     class MockStorageApi(MockStorageApiBase):
         @staticmethod
         def get_all_courses_names_with_statuses():
-            return [("test_course_names", CourseStatus.CREATED)]
+            return [(mock_course.course_name, mock_course.status)]
+
+        def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+            return [CourseListEntry(mock_course.course_name, mock_course.status, None, None, self.course_admin)]
 
         @staticmethod
-        def get_user_courses_names_with_statuses(_username):
-            return [("test_course_names", CourseStatus.CREATED)]
+        def get_admin_namespaces_with_user_counts(username: str, *, is_instance_admin: bool) -> list[tuple[Any, int]]:
+            return []
 
         @staticmethod
         def get_scores(_course_name, _username):
@@ -252,6 +357,58 @@ def test_course_page_only_with_valid_session(app, mock_gitlab_oauth):
             assert response.location == f"/{TEST_COURSE_NAME}/create_project"
 
 
+@pytest.mark.parametrize(
+    "page", ["/", f"/{TEST_COURSE_NAME}/", f"/{TEST_COURSE_NAME}/database", "/instance_admin/panel"]
+)
+def test_profile_form_returns_to_its_page(app: Any, mock_gitlab_oauth: Any, page: str) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    app.storage_api.stored_user.instance_admin = True
+
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "get_all_users", return_value=[app.storage_api.stored_user], create=True),
+        patch.object(app.storage_api, "update_user_profile", create=True) as update_profile,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        profile_page = client.get(page)
+        assert profile_page.status_code == HTTPStatus.OK
+        form = BeautifulSoup(profile_page.data, "html.parser").select_one("#changeUserInfoForm")
+        assert form is not None
+        form_data = {field["name"]: field["value"] for field in form.select('input[type="hidden"]')}
+        form_data.update(username=TEST_USERNAME, first_name=TEST_FIRST_NAME, last_name=TEST_LAST_NAME)
+
+        response = client.post(form["action"], data=form_data, headers={"Referer": "https://example.invalid/"})
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert response.location == page
+    update_profile.assert_called_once_with(TEST_USERNAME, TEST_FIRST_NAME, TEST_LAST_NAME)
+
+
+@pytest.mark.parametrize(
+    ("return_to", "return_course"),
+    [("", ""), ("unsupported", TEST_COURSE_NAME), ("course.course_page", "group/course")],
+)
+def test_profile_update_falls_back_to_course_list(
+    app: Any, mock_gitlab_oauth: Any, return_to: str, return_course: str
+) -> None:
+    app.oauth = mock_gitlab_oauth
+    with (
+        app.test_client() as client,
+        patch("manytask.web.validate_csrf"),
+        patch.object(app.storage_api, "update_user_profile", create=True),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.post(
+            "/update_profile",
+            data={"username": TEST_USERNAME, "return_to": return_to, "return_course": return_course},
+            headers={"Referer": f"http://localhost/{TEST_COURSE_NAME}/"},
+        )
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert response.location == "/"
+
+
 @pytest.mark.parametrize("page", ["", "database"])
 @pytest.mark.parametrize("instance_admin", [False, True])
 @pytest.mark.parametrize("course_admin", [False, True])
@@ -294,6 +451,54 @@ def test_personal_task_order_is_only_offered_on_assignments(app, mock_gitlab_oau
     assert control.get_text(strip=True) == "Show oldest first"
     assert control["data-username"] == TEST_USERNAME
     assert control["data-course-name"] == TEST_COURSE_NAME
+
+
+@pytest.mark.parametrize(
+    ("scores", "max_scores", "fully_solved"),
+    [
+        ({"task1": 100, "task2": 100}, [100, 100], True),
+        ({"task1": 120, "task2": 110}, [100, 100], True),
+        ({"task1": 200, "task2": 90}, [100, 100], False),
+        ({"task1": 100, "task2": 0}, [100, 100], False),
+        ({"task1": 100}, [100, 100], False),
+        ({}, [0], True),
+        ({}, [], False),
+    ],
+)
+def test_course_page_marks_only_fully_solved_groups(
+    app: Any, mock_gitlab_oauth: Any, scores: dict[str, int], max_scores: list[int], fully_solved: bool
+) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    group = ManytaskGroupConfig(
+        group="Homework",
+        start=start,
+        end=start + timedelta(days=7),
+        tasks=[
+            ManytaskTaskConfig(task=f"task{index}", score=score, is_bonus=index > 1)
+            for index, score in enumerate(max_scores, start=1)
+        ],
+    )
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "get_groups", return_value=[group]),
+        patch.object(app.storage_api, "get_scores", return_value=scores),
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.get(f"/{TEST_COURSE_NAME}/")
+
+    assert response.status_code == HTTPStatus.OK
+    soup = BeautifulSoup(response.data, "html.parser")
+    control = soup.find("button", id="solved-last")
+    assert control is not None
+    assert control.get_text(strip=True) == "Hide solved"
+    assert control["aria-pressed"] == "false"
+    rendered_group = soup.select_one("#task-groups > [data-group-solved]")
+    assert rendered_group is not None
+    assert rendered_group["data-group-solved"] == str(fully_solved).lower()
+    assert not rendered_group.has_attr("hidden")
+    assert soup.find("script", src="/static/js/solved-last.js?v=2") is not None
 
 
 def test_course_page_uses_rms_username_for_project_existence_check(app, mock_gitlab_oauth):
@@ -561,17 +766,17 @@ def test_index_edit_flag_hidden_for_regular_user(app, mock_gitlab_oauth):
             response = client.get("/")
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
-            # can_edit is serialized into the embedded courses JSON; a regular
-            # user (no namespace access) can never edit.
             assert '"can_edit": true' not in body
             assert "createNamespaceModal" not in body
             assert "create-namespace.js" not in body
 
 
-def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
-    """An instance admin sees an editable course in the table data."""
+@pytest.mark.parametrize("instance_admin", [True, False], ids=["instance_admin", "course_admin"])
+def test_index_edit_flag_present_for_admin(app: Any, mock_gitlab_oauth: Any, instance_admin: bool) -> None:
+    """Both instance and course admins can edit from the table."""
     CSRFProtect(app)
-    app.storage_api.stored_user.instance_admin = True
+    app.storage_api.stored_user.instance_admin = instance_admin
+    app.storage_api.course_admin = not instance_admin
     with app.test_request_context():
         with app.test_client() as client:
             with client.session_transaction() as sess:
@@ -581,7 +786,7 @@ def test_index_edit_flag_present_for_instance_admin(app, mock_gitlab_oauth):
             assert response.status_code == HTTPStatus.OK
             body = response.data.decode()
             assert '"can_edit": true' in body
-            assert "/instance_admin/courses/test_course_names/edit" in body
+            assert f"/instance_admin/courses/{TEST_COURSE_NAME}/edit" in body
 
 
 def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oauth):
@@ -593,10 +798,12 @@ def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oaut
     namespace.description = "Namespace description"
     namespace.gitlab_group_id = 1
 
-    app.storage_api.get_namespace_admin_namespaces = lambda _username: [namespace.id]
-    app.storage_api.get_user_namespaces = lambda _username: [(namespace, "namespace_admin")]
-    app.storage_api.get_namespace_users = lambda _namespace_id: [1, 2]
-    app.storage_api.get_namespace_courses = lambda _namespace_id: [{"name": "course"}]
+    app.storage_api.get_visible_courses = lambda *args, **kwargs: [
+        CourseListEntry(
+            TEST_COURSE_NAME, CourseStatus.HIDDEN, namespace.id, namespace.slug, namespace_role="namespace_admin"
+        )
+    ]
+    app.storage_api.get_admin_namespaces_with_user_counts = lambda *args, **kwargs: [(namespace, 2)]
 
     with app.test_request_context():
         with app.test_client() as client:
@@ -611,6 +818,8 @@ def test_index_renders_namespace_table_for_namespace_admin(app, mock_gitlab_oaut
     assert "Namespaces you administer" in body
     assert 'id="admin-namespaces-table"' in body
     assert "adminNamespacesData" in body
+    assert '"courses_count": 1' in body
+    assert '"users_count": 2' in body
     assert 'title: "Edit"' in body
     assert "Test namespace" in body
     assert "/instance_admin/namespaces/1" in body
@@ -629,9 +838,9 @@ def test_index_namespace_creation_for_instance_admin(app: Any, mock_gitlab_oauth
     namespace.gitlab_group_id = 1
 
     app.storage_api.stored_user.instance_admin = True
-    app.storage_api.get_all_namespaces = lambda: [namespace] if with_namespace else []
-    app.storage_api.get_namespace_users = lambda _namespace_id: []
-    app.storage_api.get_namespace_courses = lambda _namespace_id: []
+    app.storage_api.get_admin_namespaces_with_user_counts = lambda *args, **kwargs: (
+        [(namespace, 0)] if with_namespace else []
+    )
 
     with app.test_request_context():
         with app.test_client() as client:
@@ -651,6 +860,7 @@ def test_index_namespace_creation_for_instance_admin(app: Any, mock_gitlab_oauth
     assert "create-namespace.js" in body
     if with_namespace:
         assert "Namespaces you administer" in body
+        assert '"courses_count": 0' in body
         assert body.index('id="admin-namespaces-table"') < body.index('data-bs-target="#createNamespaceModal"')
 
 
@@ -743,10 +953,20 @@ def test_not_ready_anonymous(app, mock_course):
         with patch.object(mock_course, "status", CourseStatus.CREATED):
             response = app.test_client().get(f"/{TEST_COURSE_NAME}/not_ready")
             assert response.status_code == HTTPStatus.OK
+            assert f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"' not in response.text
 
 
-def check_admin_in_data(response, check_true):
+def test_not_ready_links_to_settings_for_course_admin(course_admin_client: FlaskClient, mock_course: Any) -> None:
+    mock_course.status = CourseStatus.CREATED
+    response = course_admin_client.get(f"/{TEST_COURSE_NAME}/not_ready")
     assert response.status_code == HTTPStatus.OK
+    assert f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"' in response.text
+
+
+def check_admin_in_data(response: TestResponse, check_true: bool) -> None:
+    assert response.status_code == HTTPStatus.OK
+    edit_link = f'href="/instance_admin/courses/{TEST_COURSE_NAME}/edit"'
+    assert (edit_link in response.text) == check_true
     if check_true:
         assert b'class="adm-badge' in response.data
     else:
@@ -1143,12 +1363,14 @@ def test_signup_finish_with_new_user_in_db(app, mock_gitlab_oauth):
 # ----- Course access table on the edit page -----
 
 
-def _get_edit_course_page(app, mock_gitlab_oauth):
+def _get_edit_course_page(
+    app: Any, mock_gitlab_oauth: Any, course_users: list[tuple[StoredUser, bool]] | None = None
+) -> BeautifulSoup:
     """Open the course edit page as an instance admin and return the parsed HTML."""
     CSRFProtect(app)  # the settings form renders a csrf_token
     app.storage_api.stored_user.instance_admin = True
     app.storage_api.course_admin = True  # required by the requires_course_admin guard
-    app.storage_api.get_course_users_with_admin_status = lambda _course_name: []
+    app.storage_api.get_course_users_with_admin_status = lambda _course_name: course_users or []
 
     with app.test_request_context(), app.test_client() as client:
         app.oauth = mock_gitlab_oauth
@@ -1166,10 +1388,42 @@ def test_edit_course_renders_access_table(app, mock_gitlab_oauth):
     assert soup.find(id="access-filter-clear") is not None
 
 
-def test_edit_course_renders_grant_course_admin_modal(app, mock_gitlab_oauth):
+@pytest.mark.parametrize("status", [CourseStatus.CREATED, CourseStatus.HIDDEN, CourseStatus.FINISHED])
+def test_edit_course_explains_closed_registration(
+    app: Flask, mock_course: Any, mock_gitlab_oauth: Any, status: CourseStatus
+) -> None:
+    mock_course.status = status
     soup = _get_edit_course_page(app, mock_gitlab_oauth)
 
-    assert soup.find(id="grantCourseAdminModal") is not None
+    assert f'Registration is closed because the course status is "{status.value}".' in soup.get_text(" ", strip=True)
+    assert soup.find("a", href=f"/{TEST_COURSE_NAME}/create_project") is None
+
+
+@pytest.mark.parametrize("members", ["empty", "already_admin", "eligible"])
+def test_edit_course_grants_admin_only_to_eligible_members(app: Any, mock_gitlab_oauth: Any, members: str) -> None:
+    enrolled_user = replace(app.storage_api.stored_user, username="enrolled-student")
+    existing_admin = replace(app.storage_api.stored_user, username="existing-admin")
+    non_member = replace(app.storage_api.stored_user, username="not-enrolled")
+    app.storage_api.get_all_users = lambda: [enrolled_user, existing_admin, non_member]
+    course_users = [] if members == "empty" else [(existing_admin, True)]
+    if members == "eligible":
+        course_users.append((enrolled_user, False))
+
+    soup = _get_edit_course_page(app, mock_gitlab_oauth, course_users)
+    modal = soup.find(id="grantCourseAdminModal")
+    assert modal is not None
+    assert [option["value"] for option in modal.select("#userToGrant option")] == (
+        [enrolled_user.username] if members == "eligible" else []
+    )
+    assert modal.find(id="grantCourseAdminSubmit").has_attr("disabled") == (members != "eligible")
+    if members == "eligible":
+        assert "Only users enrolled on this course" in modal.get_text()
+        assert modal.find(id="grantCourseAdminEmpty") is None
+    else:
+        empty_state = modal.find(id="grantCourseAdminEmpty")
+        assert empty_state["role"] == "status"
+        assert "Users must be enrolled" in empty_state.get_text()
+        assert empty_state.find("a")["href"] == f"/{TEST_COURSE_NAME}/create_project"
 
 
 def test_edit_course_has_no_program_manager_control(app, mock_gitlab_oauth):
@@ -1342,6 +1596,39 @@ def test_enrollment_grants_course_admin_only_for_the_admin_secret(
     assert app.storage_api.course_admin is admin_secret
 
 
+@pytest.mark.parametrize("closed_status", [CourseStatus.FINISHED, CourseStatus.HIDDEN])
+def test_course_registration_closes_for_new_members(
+    app: Flask, mock_course: Any, mock_gitlab_oauth: object, closed_status: CourseStatus
+) -> None:
+    CSRFProtect(app)
+    app.oauth = mock_gitlab_oauth
+    mock_course.token = TEST_TOKEN
+    registration_url = f"/{TEST_COURSE_NAME}/create_project"
+    with (
+        app.test_client() as client,
+        patch.object(app.storage_api, "check_user_on_course", return_value=False),
+        patch.object(app.storage_api, "sync_user_on_course") as sync_membership,
+        patch.object(app.rms_api, "create_project") as create_repo,
+    ):
+        set_session(client, build_test_session(include_manytask=True))
+        response = client.get(registration_url)
+        assert response.status_code == HTTPStatus.OK
+        csrf_token = BeautifulSoup(response.data, "html.parser").find("input", {"name": "csrf_token"})["value"]
+        mock_course.status = closed_status
+
+        closed_page = client.get(registration_url, follow_redirects=True)
+        assert b"Registration is closed for this course." in closed_page.data
+        assert b"Join course" not in closed_page.data
+
+        for secret in (mock_course.registration_secret, mock_course.token):
+            response = client.post(registration_url, data={"csrf_token": csrf_token, "secret": secret})
+            assert response.status_code == HTTPStatus.FOUND
+            assert response.location == "/"
+
+    create_repo.assert_not_called()
+    sync_membership.assert_not_called()
+
+
 def test_create_project_renders_error_instead_of_500_when_rms_fails(app, mock_course, mock_gitlab_oauth):
     """Regression: a failing RMS must not blow up the enrollment form with a 500.
 
@@ -1495,3 +1782,35 @@ def test_sourcecraft_pending_invitation_still_shows_course_instructions(app, moc
     assert response.status_code == HTTPStatus.OK
     assert b"SourceCraft" in response.data
     assert b"invitation" in response.data
+
+
+def test_course_ci_settings_show_course_values_and_secret_locations(app, mock_gitlab_oauth) -> None:
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    course.token = "sample-secret-course-token"
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    content = settings.get_text()
+    assert course.gitlab_course_public_repo in content
+    assert course.gitlab_course_students_group in content
+    assert f"/api/{TEST_COURSE_NAME}/update_config" in content
+    assert f"/api/{TEST_COURSE_NAME}/report" in content
+    assert "MANYTASK_TOKEN" in content
+    assert course.token not in content
+    assert settings.find("dt", string="Runner") is None
+    registry = settings.find("dt", string="Container registry").find_next_sibling("dd")
+    registry_terms = {code.get_text() for code in registry.find_all("code")}
+    assert {"$CI_REGISTRY_IMAGE", "<gitlab-host>:5050", course.gitlab_course_group} <= registry_terms
+    assert {"read_registry", "write_registry", "DOCKER_AUTH_CONFIG"} <= registry_terms
+    assert {"REGISTRY", "REGISTRY_USERNAME", "REGISTRY_PASSWORD", "TESTENV_IMAGE"} <= registry_terms
+
+
+def test_course_ci_settings_include_sourcecraft_organization(app, mock_gitlab_oauth) -> None:
+    app.app_config.rms = "sourcecraft"
+    app.app_config.sourcecraft_url = "https://sourcecraft.example"
+    app.app_config.sourcecraft_org_slug = "teaching-org"
+    course = app.storage_api.get_course(TEST_COURSE_NAME)
+    soup = _get_edit_course_page(app, mock_gitlab_oauth)
+    settings = soup.find(id="course-ci-settings")
+    assert settings is not None
+    assert f"https://sourcecraft.example/teaching-org/{course.gitlab_course_public_repo}" in settings.get_text()

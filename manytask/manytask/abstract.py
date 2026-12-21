@@ -7,6 +7,7 @@ from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
+from .verdict import SubmissionVerdict
 
 
 @dataclass
@@ -38,6 +39,18 @@ class StoredUser:
 
 
 @dataclass
+class CourseListEntry:
+    """Course metadata and the viewer's roles for the course list."""
+
+    name: str
+    status: CourseStatus
+    namespace_id: int | None
+    namespace_slug: str | None
+    is_course_admin: bool = False
+    namespace_role: str | None = None
+
+
+@dataclass
 class CourseAccessUser:
     """A user who has some kind of admin access to a course.
 
@@ -63,6 +76,15 @@ class TaskScore:
 
     score: int
     is_solved: bool
+
+
+@dataclass(frozen=True)
+class SubmissionReport:
+    """One reported attempt; score is in points before deadline penalties, or unavailable."""
+
+    submit_time: datetime
+    verdict: SubmissionVerdict = SubmissionVerdict.OK
+    score: int | None = None
 
 
 @dataclass
@@ -183,6 +205,21 @@ class StorageApi(ABC):
     ) -> int: ...
 
     @abstractmethod
+    def store_submission(
+        self,
+        course_name: str,
+        username: str,
+        task_name: str,
+        submission: SubmissionReport,
+        update_fn: Callable[..., Any] | None = None,
+    ) -> int:
+        """Append a report for an enrolled user, atomically updating the score only for OK.
+
+        Return the resulting task score; OK reports require an update function.
+        """
+        ...
+
+    @abstractmethod
     def create_course(
         self,
         settings_config: CourseConfig,
@@ -260,10 +297,12 @@ class StorageApi(ABC):
     def get_namespace_admin_namespaces(self, username: str) -> list[int]: ...
 
     @abstractmethod
-    def get_courses_by_namespace_ids(self, namespace_ids: list[int]) -> list[tuple[str, CourseStatus]]: ...
+    def get_admin_namespaces_with_user_counts(
+        self, username: str, *, is_instance_admin: bool
+    ) -> list[tuple[Any, int]]: ...
 
     @abstractmethod
-    def get_courses_where_course_admin(self, username: str) -> list[tuple[str, CourseStatus]]: ...
+    def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]: ...
 
     @abstractmethod
     def get_all_users(self) -> list[StoredUser]: ...
@@ -412,6 +451,17 @@ class RmsApi(ABC):
     ) -> None: ...
 
     @abstractmethod
+    def create_private_repo(
+        self,
+        course_group: str,
+        repo_path: str,
+        public_repo: str,
+        students_group: str,
+        course_name: str,
+        template_language: str | None = None,
+    ) -> None: ...
+
+    @abstractmethod
     def create_students_group(
         self,
         course_students_group: str,
@@ -421,6 +471,11 @@ class RmsApi(ABC):
         :returns: Group object or None
         """
         ...
+
+    @abstractmethod
+    def configure_course_manytask_token(
+        self, public_repo: str, students_group: str, token: str, private_repo: str | None = None
+    ) -> None: ...
 
     @abstractmethod
     def create_namespace_group(
