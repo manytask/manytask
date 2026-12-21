@@ -1,0 +1,56 @@
+<section class="mt-4" id="course-ci-settings" aria-labelledby="course-ci-settings-title">
+    <h4 id="course-ci-settings-title">Course CI settings</h4>
+    <dl class="row">
+        <dt class="col-sm-4">Private repository</dt>
+        <dd class="col-sm-8">
+            {% if course.private_repo %}
+                <code>{{ course.private_repo.url }}</code>
+            {% elif course.links.get("Private repository") %}
+                <code>{{ course.links["Private repository"] }}</code>
+            {% else %}
+                <span>Teacher supplies the private repository URL.</span>
+            {% endif %}
+        </dd>
+        <dt class="col-sm-4">Public assignments repository</dt>
+        <dd class="col-sm-8"><code>{{ ci_repo_host.rstrip('/') }}/{{ course.gitlab_course_public_repo }}</code></dd>
+        <dt class="col-sm-4">{% if rms == 'sourcecraft' %}Student repository prefix{% else %}Student repositories group{% endif %}</dt>
+        <dd class="col-sm-8"><code>{{ course.gitlab_course_students_group }}</code></dd>
+        <dt class="col-sm-4">Course branch</dt>
+        <dd class="col-sm-8"><code>{{ course.gitlab_default_branch }}</code></dd>
+        <dt class="col-sm-4">Configuration API</dt>
+        <dd class="col-sm-8"><code>{{ url_for('api.update_config', course_name=course.course_name, _external=true) }}</code></dd>
+        <dt class="col-sm-4">Score reporting API</dt>
+        <dd class="col-sm-8"><code>{{ url_for('api.report_score', course_name=course.course_name, _external=true) }}</code></dd>
+        <dt class="col-sm-4">Course token</dt>
+        <dd class="col-sm-8">
+            {% if rms == 'sourcecraft' %}
+                Add <code>MANYTASK_TOKEN</code> in the private repository’s CI secrets.
+            {% else %}
+                Add <code>MANYTASK_TOKEN</code> as a masked and hidden variable under Settings → CI/CD → Variables.
+            {% endif %}
+        </dd>
+        <dt class="col-sm-4">Container registry</dt>
+        <dd class="col-sm-8">
+            {% if rms == 'sourcecraft' %}
+                Teacher supplies <code>COURSE_BASE_IMAGE</code> and <code>COURSE_GRADE_IMAGE</code> in the private CI configuration.
+            {% else %}
+                <p><strong>Private repository created by Manytask.</strong> Use the private project’s GitLab Container
+                    Registry (<code>$CI_REGISTRY_IMAGE</code>) on <code>&lt;gitlab-host&gt;:5050</code> without extra setup.
+                    When you select “Create private repository” during course creation, Manytask creates a project deploy
+                    token with <code>read_registry</code> and <code>write_registry</code> and saves its credentials as
+                    <code>DOCKER_AUTH_CONFIG</code> on the course group <code>{{ course.gitlab_course_group }}</code>.
+                    The private pipeline inherits it to push images, and student projects inherit it to pull them.</p>
+                <p><strong>Existing private repository.</strong> Manytask skips that setup. The private pipeline can
+                    use GitLab’s built-in job credentials for the project’s own enabled registry. If student jobs
+                    need pull access, set a pull-only <code>DOCKER_AUTH_CONFIG</code> on the students group.</p>
+                <p class="mb-0"><strong>To use another registry</strong>, open Settings → CI/CD → Variables in the
+                    private project. Set <code>REGISTRY</code> to the image path prefix (e.g.
+                    <code>registry.example.org/team/course</code>) and <code>DOCKER_AUTH_CONFIG</code> to Docker auth
+                    JSON for that host with pull and push access to the image path. This project value overrides the group value.
+                    If <code>DOCKER_AUTH_CONFIG</code> is unset, the build accepts <code>REGISTRY_USERNAME</code> and
+                    <code>REGISTRY_PASSWORD</code> together. Point the student jobs’ <code>TESTENV_IMAGE</code> at
+                    the grading image in that registry and give them pull access.</p>
+            {% endif %}
+        </dd>
+    </dl>
+</section>

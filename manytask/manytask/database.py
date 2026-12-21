@@ -17,7 +17,15 @@ from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
 from sqlalchemy.sql.functions import coalesce, func
 
 from . import models
-from .abstract import CourseAccessUser, StorageApi, StoredUser, StudentCourseScores, TaskScore
+from .abstract import (
+    CourseAccessUser,
+    CourseListEntry,
+    StorageApi,
+    StoredUser,
+    StudentCourseScores,
+    SubmissionReport,
+    TaskScore,
+)
 from .config import (
     ManytaskConfig,
     ManytaskDeadlinesConfig,
@@ -47,6 +55,7 @@ from .models import (
     UserOnCourse,
 )
 from .utils.generic import calculate_percent
+from .verdict import SubmissionVerdict
 
 ModelType = TypeVar("ModelType", bound=models.Base)
 
@@ -159,6 +168,7 @@ class DataBaseApi(StorageApi):
 
         :param config: DatabaseConfig instance containing all necessary settings
         """
+        logger.info("Initializing database storage for instance_admin=%s", config.instance_admin_username)
         self.database_url = config.database_url
         self.apply_migrations = config.apply_migrations
 
@@ -190,6 +200,7 @@ class DataBaseApi(StorageApi):
                 },
             )
             session.commit()
+            logger.info("Initialized instance admin user=%s", config.instance_admin_username)
 
     def get_scores(
         self,
@@ -375,8 +386,7 @@ class DataBaseApi(StorageApi):
 
         A user is considered a course admin if any of the following holds:
         - the user is an instance admin;
-        - the user is a namespace admin (namespace owner or user with the
-          namespace_admin role) for the namespace the course belongs to;
+        - the user has a namespace_admin membership in the course's namespace;
         - the user has the course admin flag set for this course.
 
         :param course_name: course name
@@ -392,20 +402,22 @@ class DataBaseApi(StorageApi):
         )
 
     def sync_user_on_course(self, course_name: str, username: str, course_admin: bool) -> None:
-        """Method for sync user's gitlab and stored data
+        """Ensure course membership, optionally granting explicit course admin rights.
 
         :param course_name: course name
         :param username: user name
-
-        :return: created or updated StoredUser object
+        :param course_admin: explicit grant, such as enrollment with the course
+            admin secret; inherited instance or namespace rights do not belong here
         """
 
+        logger.info("Syncing course membership course=%s user=%s course_admin=%s", course_name, username, course_admin)
         with self._session_create() as session:
             course = self._get(session, models.Course, name=course_name)
             user_on_course = self._get_or_create_user_on_course(session, username, course)
             user_on_course.is_course_admin = user_on_course.is_course_admin or course_admin
 
             session.commit()
+            logger.info("Synced course membership course=%s user=%s", course_name, username)
 
     def get_all_scores_with_names(
         self, course_name: str, *, username: str | None = None
@@ -578,15 +590,14 @@ class DataBaseApi(StorageApi):
 
         :return: saved score
         """
-        logger.debug(
+        logger.info(
             "Attempting to store score for user '%s' in course '%s' task '%s'", username, course_name, task_name
         )
 
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
-                session.commit()
+                user_on_course = self._get_user_on_course(session, username, course, for_update=True)
 
                 try:
                     task = self._get_task_by_name_and_course_id(session, task_name, course.id)
@@ -595,14 +606,7 @@ class DataBaseApi(StorageApi):
                     return 0
 
                 grade = self._get_or_create_sfu_grade(session, user_on_course.id, task.id)
-                new_score = update_fn("", grade.score)
-                if is_solved is not None:
-                    grade.is_solved = is_solved
-                elif new_score != grade.score and task.is_large and new_score > 0 and new_score >= task.min_score:
-                    # Preserve completion earned under an earlier min_score unless explicitly overridden.
-                    grade.is_solved = True
-                grade.score = new_score
-                grade.last_submit_date = datetime.now(timezone.utc)
+                new_score = self._update_grade(grade, task, update_fn, is_solved=is_solved)
 
                 session.commit()
                 logger.info(
@@ -617,6 +621,76 @@ class DataBaseApi(StorageApi):
             except Exception as e:
                 session.rollback()
                 logger.error("Failed to update score for '%s' on '%s': %s", username, task_name, str(e))
+                raise
+
+    @staticmethod
+    def _update_grade(
+        grade: models.Grade,
+        task: models.Task,
+        update_fn: Callable[..., Any],
+        *,
+        is_solved: bool | None = None,
+    ) -> int:
+        new_score: int = update_fn("", grade.score)
+        if is_solved is not None:
+            grade.is_solved = is_solved
+        elif new_score != grade.score and task.is_large and new_score > 0 and new_score >= task.min_score:
+            # Preserve completion earned under an earlier min_score unless explicitly overridden.
+            grade.is_solved = True
+        grade.score = new_score
+        grade.last_submit_date = datetime.now(timezone.utc)
+        return new_score
+
+    def store_submission(
+        self,
+        course_name: str,
+        username: str,
+        task_name: str,
+        submission: SubmissionReport,
+        update_fn: Callable[..., Any] | None = None,
+    ) -> int:
+        """Keep every attempt; only OK can update Grade, in the same transaction.
+
+        Membership must already exist. Task lookup is scoped to that course.
+        """
+        with self._session_create() as session:
+            try:
+                course = self._get(session, models.Course, name=course_name)
+                user_on_course = self._get_user_on_course(session, username, course, for_update=True)
+                task = self._get_task_by_name_and_course_id(session, task_name, course.id)
+                if submission.verdict is SubmissionVerdict.OK:
+                    if update_fn is None:
+                        raise ValueError("OK submissions require a score update function")
+                    grade = self._get_or_create_sfu_grade(session, user_on_course.id, task.id)
+                    final_score = self._update_grade(grade, task, update_fn)
+                else:
+                    previous_grade = (
+                        session.query(models.Grade)
+                        .filter_by(user_on_course_id=user_on_course.id, task_id=task.id)
+                        .one_or_none()
+                    )
+                    final_score = previous_grade.score if previous_grade else 0
+                session.add(
+                    models.Submission(
+                        user_on_course_id=user_on_course.id,
+                        task_id=task.id,
+                        verdict=submission.verdict.value,
+                        score=submission.score,
+                        applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
+                        submit_time=submission.submit_time,
+                    )
+                )
+                session.commit()
+                logger.info(
+                    "Recorded submission for user=%s, course=%s, task=%s, verdict=%s",
+                    username,
+                    course_name,
+                    task_name,
+                    submission.verdict,
+                )
+                return final_score
+            except Exception:
+                session.rollback()
                 raise
 
     def get_course(
@@ -714,15 +788,19 @@ class DataBaseApi(StorageApi):
 
     def delete_course(self, course_name: str) -> bool:
         """Delete the course and its configuration only when nobody is registered."""
+        logger.info("Deleting course=%s", course_name)
         with self._session_create() as session:
             # Block new registrations (FK key-share locks) until deletion commits.
             course = session.scalar(select(Course).where(Course.name == course_name).with_for_update())
             if course is None:
+                logger.warning("Cannot delete course=%s: not found", course_name)
                 return False
             if session.scalar(select(UserOnCourse.id).where(UserOnCourse.course_id == course.id).limit(1)) is not None:
+                logger.warning("Cannot delete course=%s: users are registered", course_name)
                 raise CourseNotEmptyError("Cannot delete this course because users are already registered.")
             session.delete(course)
             session.commit()
+            logger.info("Deleted course=%s", course_name)
             return True
 
     def update_course(
@@ -791,8 +869,10 @@ class DataBaseApi(StorageApi):
             return bool(course.rms_settings_pending)
 
     def clear_rms_settings_pending(self, course_name: str) -> None:
+        logger.info("Clearing RMS settings pending flag for course=%s", course_name)
         with self._session_create() as session:
             self._update(session, models.Course, defaults={"rms_settings_pending": False}, name=course_name)
+            logger.info("Cleared RMS settings pending flag for course=%s", course_name)
 
     def find_task(self, course_name: str, task_name: str) -> tuple[AppCourse, ManytaskGroupConfig, ManytaskTaskConfig]:
         """Find task and its group by task name. Serialize result to Config objects.
@@ -959,6 +1039,9 @@ class DataBaseApi(StorageApi):
     def sync_and_get_admin_status(self, course_name: str, username: str, course_admin: bool) -> bool:
         """Sync admin flag in gitlab and db"""
 
+        logger.info(
+            "Syncing course admin status course=%s user=%s course_admin=%s", course_name, username, course_admin
+        )
         with self._session_create() as session:
             logger.debug(
                 f"Syncing admin status for user '{username}' in course '{course_name}', new_status={course_admin}"
@@ -1001,22 +1084,22 @@ class DataBaseApi(StorageApi):
             and user.rms_id == UNBOUND_INSTANCE_ADMIN_RMS_ID
             and user.auth_id == UNBOUND_INSTANCE_ADMIN_AUTH_ID
         ):
+            logger.info("Binding initial admin identity for user=%s", user.username)
             user.first_name = first_name
             user.last_name = last_name
             user.rms_id = rms_id
             user.auth_id = auth_id
             session.commit()
+            logger.info("Bound initial admin identity for user=%s", user.username)
         elif user.rms_id != rms_id or user.auth_id != auth_id:
+            logger.warning("Cannot update identity for user=%s: account conflict", user.username)
             raise UserIdentityConflictError(f"Username '{user.username}' belongs to a different account")
 
     def update_or_create_user(self, username: str, first_name: str, last_name: str, rms_id: str, auth_id: int) -> None:
         """Create a user, bind the initial admin, or keep an existing provider identity."""
 
+        logger.info("Creating or updating user=%s", username)
         with self._session_create() as session:
-            logger.debug(
-                f"Creating or updating user '{username}' "
-                f"(first_name={first_name}, last_name={last_name}, rms_id={rms_id}, auth_id={auth_id})"
-            )
             existing_user = self._query_with_for_update(session, models.User, username=username)
             if existing_user is not None:
                 self._bind_or_validate_existing_user(session, existing_user, first_name, last_name, rms_id, auth_id)
@@ -1078,87 +1161,69 @@ class DataBaseApi(StorageApi):
             result = [(course.name, course.status) for course in courses]
             return result
 
+    @staticmethod
+    def _admin_namespace_ids(username: str) -> Select[tuple[int]]:
+        membership = models.UserOnNamespace
+        return (
+            select(membership.namespace_id)
+            .join(User, User.id == membership.user_id)
+            .where(User.username == username, membership.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN)
+            .correlate(None)
+        )
+
     def get_namespace_admin_namespaces(self, username: str) -> list[int]:
-        """Get list of namespace IDs where user is Namespace Admin or Owner
-
-        :param username: manytask username
-        :return: list of namespace IDs
-        """
+        """Get namespace IDs where the user has a namespace_admin membership."""
         with self._session_create() as session:
-            logger.debug("Fetching namespace admin namespaces for user '%s'", username)
-            try:
-                user = self._get(session, models.User, username=username)
-            except NoResultFound:
-                logger.warning("User '%s' not found when fetching namespace admin namespaces", username)
-                return []
+            return list(session.scalars(self._admin_namespace_ids(username)))
 
-            namespace_ids: set[int] = set()
+    def get_admin_namespaces_with_user_counts(
+        self, username: str, *, is_instance_admin: bool
+    ) -> list[tuple[models.Namespace, int]]:
+        """Load the namespace table with member counts, including empty namespaces."""
+        namespace = models.Namespace
+        statement = (
+            select(namespace, func.count(models.UserOnNamespace.id))
+            .outerjoin(namespace.users_on_namespaces)
+            .group_by(namespace.id)
+        )
+        if not is_instance_admin:
+            statement = statement.where(namespace.id.in_(self._admin_namespace_ids(username)))
+        with self._session_create() as session:
+            return [(ns, count) for ns, count in session.execute(statement)]
 
-            owned_namespaces = session.query(models.Namespace).filter(models.Namespace.created_by_id == user.id).all()
-            namespace_ids.update(ns.id for ns in owned_namespaces)
+    def get_visible_courses(self, username: str, *, is_instance_admin: bool) -> list[CourseListEntry]:
+        """Fetch only the fields needed by the course table and switcher."""
+        namespace = models.Namespace
+        membership = models.UserOnNamespace
+        columns = select(Course.name, Course.status, namespace.id, namespace.slug).select_from(Course)
+        with self._session_create() as session:
+            if is_instance_admin:
+                # The caller grants edit access to every row, regardless of membership.
+                rows = session.execute(columns.outerjoin(Course.namespace))
+                return [CourseListEntry(*row) for row in rows]
 
-            admin_namespaces = (
-                session.query(models.UserOnNamespace)
-                .filter(
-                    and_(
-                        models.UserOnNamespace.user_id == user.id,
-                        models.UserOnNamespace.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN,
-                    )
-                )
-                .all()
+            is_namespace_admin = membership.role == models.UserOnNamespaceRole.NAMESPACE_ADMIN
+            # Namespace admins see their namespaces plus direct course assignments.
+            # Other users see their regular enrollments plus direct assignments.
+            visible_enrollment = and_(
+                ~self._admin_namespace_ids(username).exists(),
+                UserOnCourse.id.is_not(None),
+                Course.status.notin_([CourseStatus.CREATED, CourseStatus.HIDDEN]),
             )
-            namespace_ids.update(un.namespace_id for un in admin_namespaces)
-
-            result = list[int](namespace_ids)
-            logger.info("User '%s' is namespace admin in %d namespaces", username, len(result))
-            return result
-
-    def get_courses_by_namespace_ids(self, namespace_ids: list[int]) -> list[tuple[str, CourseStatus]]:
-        """Get courses from specified namespaces
-
-        :param namespace_ids: list of namespace IDs
-        :return: list of tuples (course_name, course_status)
-        """
-        if not namespace_ids:
-            return []
-
-        with self._session_create() as session:
-            logger.debug("Fetching courses from %d namespaces", len(namespace_ids))
-            courses = session.query(models.Course).filter(models.Course.namespace_id.in_(namespace_ids)).all()
-
-            result = [(course.name, course.status) for course in courses]
-            logger.info("Found %d courses in specified namespaces", len(result))
-            return result
-
-    def get_courses_where_course_admin(self, username: str) -> list[tuple[str, CourseStatus]]:
-        """Get courses where user is Course Admin
-
-        :param username: manytask username
-        :return: list of tuples (course_name, course_status)
-        """
-        with self._session_create() as session:
-            logger.debug("Fetching courses where user '%s' is course admin", username)
-            try:
-                user = self._get(session, models.User, username=username)
-            except NoResultFound:
-                logger.warning("User '%s' not found when fetching course admin courses", username)
-                return []
-
-            user_on_courses = (
-                session.query(models.UserOnCourse)
-                .filter(
-                    and_(
-                        models.UserOnCourse.user_id == user.id,
-                        models.UserOnCourse.is_course_admin.is_(True),
-                    )
+            statement = (
+                columns.add_columns(UserOnCourse.is_course_admin, membership.role)
+                .join(User, User.username == username)
+                .outerjoin(UserOnCourse, and_(UserOnCourse.course_id == Course.id, UserOnCourse.user_id == User.id))
+                .outerjoin(
+                    membership, and_(membership.namespace_id == Course.namespace_id, membership.user_id == User.id)
                 )
-                .options(joinedload(models.UserOnCourse.course))
-                .all()
+                .outerjoin(namespace, namespace.id == membership.namespace_id)
+                .where(or_(UserOnCourse.is_course_admin, is_namespace_admin, visible_enrollment))
             )
-
-            result = [(uoc.course.name, uoc.course.status) for uoc in user_on_courses]
-            logger.info("User '%s' is course admin in %d courses", username, len(result))
-            return result
+            return [
+                CourseListEntry(name, status, ns_id, slug, bool(admin), role.value if role else None)
+                for name, status, ns_id, slug, admin, role in session.execute(statement)
+            ]
 
     def get_all_users(self) -> list[StoredUser]:
         """Get all users from the database
@@ -1200,7 +1265,7 @@ class DataBaseApi(StorageApi):
         once with all levels listed:
 
         * instance admins (:attr:`models.User.is_instance_admin`)
-        * namespace owner and admins of the course's namespace
+        * admins of the course's namespace
         * program managers of the course's namespace
         * course admins of the course itself
 
@@ -1234,8 +1299,6 @@ class DataBaseApi(StorageApi):
                 add(user, ROLE_INSTANCE_ADMIN)
 
             if course.namespace_id is not None:
-                namespace = self._get(session, models.Namespace, id=course.namespace_id)
-                add(namespace.created_by, ROLE_NAMESPACE_ADMIN)
                 namespace_roles = {
                     models.UserOnNamespaceRole.NAMESPACE_ADMIN: ROLE_NAMESPACE_ADMIN,
                     models.UserOnNamespaceRole.PROGRAM_MANAGER: ROLE_PROGRAM_MANAGER,
@@ -1330,10 +1393,10 @@ class DataBaseApi(StorageApi):
         :param new_first_name: new first name
         :param new_last_name: new last name
         """
+        logger.info("Updating profile for user=%s", username)
         with self._session_create() as session:
             try:
                 user = self._get(session, models.User, username=username)
-                old_first_name, old_last_name = user.first_name, user.last_name
 
                 if new_first_name:
                     user.first_name = new_first_name
@@ -1344,9 +1407,9 @@ class DataBaseApi(StorageApi):
 
                 changes = []
                 if new_first_name:
-                    changes.append(f"first_name: {old_first_name} -> {new_first_name}")
+                    changes.append("first_name")
                 if new_last_name:
-                    changes.append(f"last_name: {old_last_name} -> {new_last_name}")
+                    changes.append("last_name")
 
                 if changes:
                     logger.info("Updated user %s profile: %s", username, ", ".join(changes))
@@ -1368,7 +1431,7 @@ class DataBaseApi(StorageApi):
         :param deadlines_config: ManytaskDeadlinesConfig object
         """
         with self._session_create() as session:
-            logger.debug("Updating task groups from config for course '%s'", course_name)
+            logger.info("Updating task groups from config for course '%s'", course_name)
             new_task_names = set()
             new_task_to_group = {}
             for group in deadlines_config.groups:
@@ -1511,6 +1574,7 @@ class DataBaseApi(StorageApi):
         logger.info("Deadlines config synced for course '%s'", course_name)
 
     def _sync_grades_config(self, course_name: str, grades_config: ManytaskFinalGradeConfig | None) -> None:
+        logger.info("Syncing grades config for course=%s", course_name)
         if grades_config is None:
             # shortcut to remove existing grade formulas
             logger.debug("No grades config provided for course=%s, skipping sync", course_name)
@@ -1615,7 +1679,7 @@ class DataBaseApi(StorageApi):
             logger.info("Grades config sync completed for course=%s id=%s", course.name, course.id)
 
     def _check_pending_migrations(self, database_url: str) -> bool:
-        logger.debug("Checking pending migrations for database_url=%s", database_url)
+        logger.debug("Checking pending migrations")
         alembic_cfg = Config(self.DEFAULT_ALEMBIC_PATH, config_args={"sqlalchemy.url": database_url})
 
         with self.engine.begin() as connection:
@@ -1636,7 +1700,7 @@ class DataBaseApi(StorageApi):
             return True
 
     def _apply_migrations(self, database_url: str) -> None:
-        logger.info("Applying migrations for database_url=%s", database_url)
+        logger.info("Applying database migrations")
         alembic_cfg = Config(self.DEFAULT_ALEMBIC_PATH, config_args={"sqlalchemy.url": database_url})
 
         try:
@@ -1653,9 +1717,20 @@ class DataBaseApi(StorageApi):
         except DuplicateTable:  # if tables are created concurrently
             pass
 
+    def _get_user_on_course(
+        self, session: Session, username: str, course: models.Course, *, for_update: bool = False
+    ) -> models.UserOnCourse:
+        """Fetch an existing enrollment; optionally lock it before changing its fields."""
+        user = self._get(session, models.User, username=username)
+        query = session.query(models.UserOnCourse).filter_by(user_id=user.id, course_id=course.id)
+        if for_update:
+            query = query.with_for_update()
+        return query.one()
+
     def _get_or_create_user_on_course(
         self, session: Session, username: str, course: models.Course
     ) -> models.UserOnCourse:
+        logger.info("Ensuring course membership user=%s course_id=%s", username, course.id)
         user = self._get(
             session,
             models.User,
@@ -1717,7 +1792,7 @@ class DataBaseApi(StorageApi):
         instance = DataBaseApi._get(session, model, **kwargs)
 
         if defaults:
-            logger.debug("Updating %s %s", model.__name__, kwargs)
+            logger.info("Updating %s id=%s fields=%s", model.__name__, getattr(instance, "id", None), sorted(defaults))
             for key, value in defaults.items():
                 setattr(instance, key, value)
             session.commit()
@@ -1730,14 +1805,14 @@ class DataBaseApi(StorageApi):
         **kwargs: Any,  # params for create
     ) -> ModelType:
         try:
-            logger.debug("Creating %s with params: %s", model.__name__, kwargs)
+            logger.info("Creating %s fields=%s", model.__name__, sorted(kwargs))
             instance = model(**kwargs)
             session.add(instance)
             session.commit()
             return instance
         except IntegrityError:
             session.rollback()
-            logger.warning("%s with params %s already exists, fetching existing", model.__name__, kwargs)
+            logger.warning("%s already exists, fetching existing", model.__name__)
             return session.query(model).filter_by(**kwargs).one()
 
     @staticmethod
@@ -1776,8 +1851,13 @@ class DataBaseApi(StorageApi):
         :return: Created or updated instance
         """
         if instance:
-            logger.debug("Updating existing %s with defaults: %s", model.__name__, defaults)
             if defaults:
+                logger.info(
+                    "Updating existing %s id=%s fields=%s (pending commit)",
+                    model.__name__,
+                    getattr(instance, "id", None),
+                    sorted(defaults),
+                )
                 for key, value in defaults.items():
                     setattr(instance, key, value)
                 session.flush()
@@ -1789,7 +1869,7 @@ class DataBaseApi(StorageApi):
             kwargs.update(create_defaults)
 
         try:
-            logger.debug("Creating new %s with params: %s", model.__name__, kwargs)
+            logger.info("Creating new %s fields=%s (pending commit)", model.__name__, sorted(kwargs))
             new_instance = model(**kwargs)
             session.add(new_instance)
             session.flush()
@@ -1904,7 +1984,7 @@ class DataBaseApi(StorageApi):
                 defaults={"start": deadline_start, "steps": deadline_steps, "end": deadline_end},
                 id=task_group.deadline.id,
             )
-            logger.debug("Updated deadline for task group '%s'", task_group.name)
+            logger.info("Updated deadline for task group '%s'", task_group.name)
 
     def _get_all_grades(
         self,
@@ -2029,15 +2109,16 @@ class DataBaseApi(StorageApi):
         )
 
     def update_student_comment(self, course_name: str, username: str, comment: str | None) -> None:
+        logger.info("Updating student comment course=%s user=%s", course_name, username)
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
+                user_on_course = self._get_user_on_course(session, username, course, for_update=True)
 
                 user_on_course.comment = comment
                 session.commit()
 
-                logger.info(f"Updated comment for user {username} in course {course_name}: -> '{comment}'")
+                logger.info("Updated comment for user=%s course=%s", username, course_name)
             except NoResultFound:
                 logger.error(f"User {username} not found in course {course_name}")
                 raise
@@ -2101,26 +2182,32 @@ class DataBaseApi(StorageApi):
 
     def update_namespace(self, namespace_id: int, name: str, description: str | None) -> models.Namespace:
         """Update the display name and description of an existing namespace."""
+        logger.info("Updating namespace id=%s", namespace_id)
         with self._session_create() as session:
             namespace = self._get(session, models.Namespace, id=namespace_id)
             namespace.name = name
             namespace.description = description
             session.commit()
+            logger.info("Updated namespace id=%s", namespace_id)
             session.refresh(namespace)
             session.expunge(namespace)
             return namespace
 
     def delete_namespace(self, namespace_id: int, name: str) -> None:
         """Delete an empty namespace after confirming its current name."""
+        logger.info("Deleting namespace id=%s", namespace_id)
         with self._session_create() as session:
             # Block concurrent renames and FK inserts while checking and deleting.
             namespace = session.query(models.Namespace).filter_by(id=namespace_id).with_for_update().one()
             if name != namespace.name:
+                logger.warning("Cannot delete namespace id=%s: name does not match", namespace_id)
                 raise ValueError("Namespace name does not match")
             if session.query(models.Course.id).filter_by(namespace_id=namespace_id).first() is not None:
+                logger.warning("Cannot delete namespace id=%s: courses still exist", namespace_id)
                 raise NamespaceNotEmptyError("Cannot delete namespace: it still contains courses")
             session.delete(namespace)
             session.commit()
+            logger.info("Deleted namespace id=%s", namespace_id)
 
     def get_all_namespaces(self) -> list[models.Namespace]:
         """Get all namespaces (for Instance Admin).
@@ -2628,10 +2715,11 @@ class DataBaseApi(StorageApi):
         :param student_scores_data: dict with student scores, percent, large_count, etc.
         :return: calculated final grade
         """
+        logger.info("Calculating and saving grade course=%s user=%s", course_name, username)
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
+                user_on_course = self._get_user_on_course(session, username, course, for_update=True)
                 grades_config = DataBaseApi._build_grades_config(course)
 
                 final_grade = calculate_effective_grade(
@@ -2661,6 +2749,7 @@ class DataBaseApi(StorageApi):
         Call after changing grade configuration to keep saved grades in sync.
         Skips students with final_grade_override.
         """
+        logger.info("Recalculating all grades for course=%s", course_name)
         scores_and_names = self.get_all_scores_with_names(course_name)
         grades_config = self.get_grades(course_name)
         course = self.get_course(course_name)
@@ -2712,6 +2801,7 @@ class DataBaseApi(StorageApi):
         if not grades:
             return
 
+        logger.info("Updating saved grades for %s students in course=%s", len(grades), course_name)
         with self._session_create() as session:
             course = self._get(session, models.Course, name=course_name)
 
@@ -2748,7 +2838,7 @@ class DataBaseApi(StorageApi):
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
+                user_on_course = self._get_user_on_course(session, username, course)
 
                 # If override exists, use it
                 if user_on_course.final_grade_override is not None:
@@ -2772,10 +2862,11 @@ class DataBaseApi(StorageApi):
         :param username: student's manytask username
         :param new_grade: new grade value to set manually
         """
+        logger.info("Setting grade override course=%s user=%s grade=%s", course_name, username, new_grade)
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
+                user_on_course = self._get_user_on_course(session, username, course, for_update=True)
 
                 user_on_course.final_grade_override = new_grade
                 session.commit()
@@ -2791,10 +2882,11 @@ class DataBaseApi(StorageApi):
         :param course_name: course name
         :param username: student's manytask username
         """
+        logger.info("Clearing grade override course=%s user=%s", course_name, username)
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
+                user_on_course = self._get_user_on_course(session, username, course, for_update=True)
 
                 user_on_course.final_grade_override = None
                 session.commit()
@@ -2814,7 +2906,7 @@ class DataBaseApi(StorageApi):
         with self._session_create() as session:
             try:
                 course = self._get(session, models.Course, name=course_name)
-                user_on_course = self._get_or_create_user_on_course(session, username, course)
+                user_on_course = self._get_user_on_course(session, username, course)
 
                 return user_on_course.final_grade_override is not None
 
