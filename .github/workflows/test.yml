@@ -65,7 +65,7 @@ jobs:
           uv sync --locked --all-extras
           uv pip install -e ../checker
 
-      - name: Test (make copy-common-config run-manytask-tests)
+      - name: Test Manytask, including checker HTTP reporting to PostgreSQL
         working-directory: manytask
         run: |
           make copy-common-config

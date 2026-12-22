@@ -1,0 +1,20 @@
+version: 1
+status: in_progress
+settings:
+  course_name: reporting
+  gitlab_base_url: https://gitlab.example.test
+  public_repo: reporting/public
+  students_group: reporting/students
+ui:
+  task_url_template: https://gitlab.example.test/reporting/public
+deadlines:
+  timezone: UTC
+  deadlines: hard
+  schedule:
+    - group: python
+      start: 2020-01-01 00:00
+      end: 2090-01-01 00:00
+      enabled: true
+      tasks:
+        - task: add
+          score: 100
