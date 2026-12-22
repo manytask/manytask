@@ -15,7 +15,7 @@
                 Registration is closed because the course status is "{{ course.status.value }}".
             </p>
         {% else %}
-            <a href="{{ url_for('course.create_project', course_name=course.course_name) }}" class="btn btn-outline-primary">Course registration</a>
+            <a href="{{ url_for('course.create_project', course_name=course.course_name) }}" class="btn btn-outline-primary">Open course</a>
         {% endif %}
         <a href="{{ url_for('root.index') }}" class="btn btn-outline-secondary">Back to courses list</a>
     </div>
