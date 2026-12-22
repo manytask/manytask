@@ -29,12 +29,13 @@ It starts the Docker containers, waits for GitLab to become ready, sets up the O
 * Common tasks are wrapped in the [`Makefile`](manytask/Makefile): from `manytask/`, run `make dev` to run the stack, `make lint` to lint/format/type-check, `make test` to run the tests, and `make check` to run everything.
 * Database migrations are managed with [Alembic](https://alembic.sqlalchemy.org/): from `manytask/`, use `make makemigrations msg="..."`, `make migrate rev=head`, and `make history`.
 
-### Development with Codex
+### Use the Manytask developer skill
 
-The [Manytask developer skill](skills/manytask-dev/SKILL.md) helps navigate the
-monorepo and choose checks for each component. Follow the
-[checkout-local installation instructions](docs/05_development/01_local_development.md#install-the-developer-skill)
-to use it in Codex.
+The optional [`manytask-dev` skill](skills/manytask-dev/SKILL.md) helps coding
+agents trace changes across components and choose the right tests. It uses the
+[Agent Skills format](https://agentskills.io/specification). See the
+[setup guide](docs/05_development/01_local_development.md#install-the-developer-skill)
+for Codex, Claude Code, and GitHub Copilot.
 
 ## Git Commit Messages and PR description
 

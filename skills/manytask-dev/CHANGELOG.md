@@ -2,7 +2,7 @@
 
 ## Repository publication
 
-- Adapt the developer skill to the Manytask checkout and add a checkout-local
-  installation path for Codex.
+- Adapt the developer skill to the Manytask checkout and document project
+  setup for Codex, Claude Code, and GitHub Copilot.
 - Document component environments, Linux CI and macOS/Colima checks, web
   JavaScript tests, migrations, public exports, and Diplodoc validation.
