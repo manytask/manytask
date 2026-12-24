@@ -49,6 +49,7 @@ from .config import (
 )
 from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
+from .gitlab_submissions import receive_gitlab_push
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
 from .submission_contract import SubmissionConflict, SubmissionScopeError
@@ -519,6 +520,12 @@ def _get_report_run_id() -> int | None:
     if not 0 < value < 2**31:
         abort(HTTPStatus.BAD_REQUEST, "Invalid run_id")
     return value
+
+
+@bp.post("/submissions/gitlab/push")
+def submit_gitlab_push(course_name: str) -> ResponseReturnValue:
+    app: CustomFlask = current_app  # type: ignore
+    return receive_gitlab_push(app, course_name)
 
 
 @bp.post("/report")
