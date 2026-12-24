@@ -176,8 +176,8 @@ Combine multiple score percentages into a single value using a weighted strategy
 ## `report_score_manytask`
 
 Configure this plugin as a stage in `report_pipeline` to report submissions via the Manytask [REST API](04_rest_api.md).
-The plugin defaults to an `OK` verdict. To also send failed attempts, enable
-`testing.report_after_failure`, pass `task.verdict` to the plugin, and use `run_if` as needed.
+In `report_pipeline`, an omitted `verdict` defaults to `task.verdict`. An explicit value takes precedence.
+Enable `testing.report_after_failure` to send failed attempts. Use `run_if` to filter stages.
 See [reporting stages](02_checker_yml.md#reporting-stages) for how the checker selects the stages.
 
 The plugin sends `score=unavailable` for a `FAIL` verdict. If your score expression reads test
@@ -209,7 +209,7 @@ when `testing.report_after_failure` is enabled.
 | `username` | `str` | if `user_id` is unset | — | Student's username in RMS. |
 | `user_id` | `str` | if `username` is unset | — | Student's user ID in RMS. |
 | `task_name` | `str` | yes | — | Task identifier as registered in `.manytask.yml`. |
-| `verdict` | `str` | no | `OK` | Submission verdict sent to the API. Use `${{ task.verdict }}` to send the pipeline outcome. Only `OK` updates scores. |
+| `verdict` | `str` | no | `task.verdict` in reporting, `OK` elsewhere | Submission verdict sent to the API. Only `OK` updates scores. |
 | `score` | `float \| int \| null` | yes | — | Score to report, in `[0.0, 1.0]` (bonus scores may exceed `1.0` but float larger than `2.0` will not be accepted). |
 | `report_url` | `AnyUrl` | yes | — | Full score endpoint URL: `https://<host>/api/<course_name>/report`. The plugin uses it as given. |
 | `report_token` | `str` | yes | — | Authentication token for the Manytask API. |

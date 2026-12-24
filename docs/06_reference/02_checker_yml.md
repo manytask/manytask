@@ -239,7 +239,7 @@ Set `testing.report_after_failure: true` to include `FAIL`. When score submissio
 the checker dry-runs reporting stages.
 
 Use `run_if` to select stages by verdict before their arguments are resolved. When reporting
-to Manytask, pass `verdict: ${{ task.verdict }}` and guard score expressions that read test outputs.
+to Manytask, the verdict defaults to `task.verdict`. Guard score expressions that read test outputs.
 See the [reporting plugin example](03_checker_plugins.md#report_score_manytask). The checker
 reports delivery errors separately from the grading verdict.
 
