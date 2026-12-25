@@ -33,19 +33,36 @@ See the upstream docs:
 ├── base.docker           # checker + language toolchains, built before checks
 ├── testenv.docker        # exports private reference in a two-stage Docker build
 ├── pyproject.toml        # python toolchain dependencies
-└── python/
-    └── add/              # example task: sum of two integers
-        ├── .task.yml
-        ├── README.md
-        ├── add.py            # reference solution (NOT exported)
-        ├── add.py.template   # becomes add.py in the public repo
-        ├── test_public.py    # visible to students
-        ├── test_private.py   # hidden, used for grading
-        └── conftest.py       # makes `from add import add` work in pytest
+├── python/
+│   └── add/              # one task — sum of two integers
+│       ├── .task.yml
+│       ├── README.md
+│       ├── add.py            # reference solution (NOT exported)
+│       ├── add.py.template   # becomes add.py in the public repo
+│       ├── test_public.py    # visible to students
+│       ├── test_private.py   # hidden, used for grading
+│       └── conftest.py       # makes `from add import add` work in pytest
+├── linear_system/        # three tasks sharing one folder and group
+│   ├── .group.yml
+│   ├── .tasks.yml
+│   ├── README.md
+│   ├── matrix_vector.py / .py.template
+│   ├── matrix_inverse.py / .py.template
+│   ├── solve_system.py / .py.template
+│   ├── test_public_<task_name>.py
+│   ├── test_private_<task_name>.py
+│   └── conftest.py
+├── cpp/add_cpp/
+├── bash/add_bash/
+├── go/add_go/
+└── rust/add_rust/
 ```
 
-The template includes one sample task for each of Python, C++, Bash, Go, and
-Rust. Keep the corresponding groups in `.manytask.yml` for the languages you use.
+The addition examples demonstrate one task per folder in Python, C++, Bash, Go, and Rust.
+The [linear system example](linear_system/README.md) shows how to grade three Python tasks
+in one folder separately. Students multiply a matrix by a vector, invert a matrix, and
+combine both functions to solve a 3 × 3 linear system.
+Keep the groups you use in `.manytask.yml`.
 
 ---
 
@@ -257,8 +274,11 @@ For the full list of commands and config options, see the
    through the course provider's release workflow when it opens.
 
 For several tasks sharing one folder, use `.tasks.yml` with a nonempty `tasks` mapping instead of
-`.task.yml`, and register each logical task name in `.manytask.yml`. See the
-[shared-folder example](https://manytask.org/03_teachers/05_checker_configuration.html#several-tasks-in-one-folder).
+`.task.yml`, and register each logical task name in `.manytask.yml`. Give each task an explicit
+`url` to the shared statement, since its logical name differs from the folder name. The
+[linear system example](linear_system/README.md) shows how to set editable files and tests
+for each task. See the [configuration guide](https://manytask.org/03_teachers/05_checker_configuration.html#several-tasks-in-one-folder)
+for details.
 
 ---
 
