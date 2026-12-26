@@ -63,3 +63,16 @@ def test_snapshot_does_not_discover_an_ancestor_repository(student_repo: tuple[P
     repo, revision = student_repo
     with pytest.raises(RevisionUnavailable):
         package_revision(repo / "nested", revision)
+
+
+def test_snapshot_rejects_missing_blob(student_repo: tuple[Path, str]) -> None:
+    repo, revision = student_repo
+    missing = "a" * len(revision)
+    tree = subprocess.check_output(
+        ["git", "-C", str(repo), "mktree", "--missing"],
+        input=f"100644 blob {missing}\tsolution.py\n",
+        text=True,
+    ).strip()
+    incomplete = git(repo, "commit-tree", tree, "-m", "incomplete tree")
+    with pytest.raises(RevisionUnavailable):
+        package_revision(repo, incomplete)

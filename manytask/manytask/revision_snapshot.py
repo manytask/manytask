@@ -121,6 +121,8 @@ def _tree_manifest(listing: bytes, max_entries: int) -> tuple[list[dict[str, str
         except UnicodeDecodeError:
             entry["path_b64"] = base64.b64encode(path).decode()
         if kind == b"blob":
+            if not size.isdigit():
+                raise RevisionUnavailable("The size of a Git blob is unavailable")
             entry["size"] = objects[object_id] = int(size)
         paths.append(entry)
     return paths, objects
