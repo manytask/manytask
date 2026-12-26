@@ -1,0 +1,4 @@
+interface:
+  display_name: "Manytask Development"
+  short_description: "Navigate, change, and verify the Manytask monorepo"
+  default_prompt: "Use $manytask-dev to implement and verify this change in the Manytask monorepo."
