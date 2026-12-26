@@ -392,6 +392,35 @@ class Grade(Base):
     task: Mapped["Task"] = relationship(back_populates="grades")
 
 
+class SubmissionPush(Base):
+    __tablename__ = "submission_pushes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_on_course_id: Mapped[int] = mapped_column(ForeignKey(UserOnCourse.id, ondelete="CASCADE"), index=True)
+    provider: Mapped[str]
+    event_id: Mapped[str]
+    repository_id: Mapped[str]
+    revision_sha: Mapped[str]
+    before_sha: Mapped[str | None]
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("provider", "event_id", name="uq_submission_pushes_provider_event"),)
+
+
+class SubmissionRun(Base):
+    __tablename__ = "submission_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    push_id: Mapped[int] = mapped_column(ForeignKey(SubmissionPush.id, ondelete="CASCADE"))
+    provider_run_id: Mapped[str]
+    tasks: Mapped[list[str]] = mapped_column(JSON)
+    config_version: Mapped[str]
+    checker_version: Mapped[str]
+    run_url: Mapped[str | None]
+
+    __table_args__ = (UniqueConstraint("push_id", "provider_run_id", name="uq_submission_runs_push_run"),)
+
+
 class Submission(Base):
     __tablename__ = "submissions"
 
@@ -402,10 +431,15 @@ class Submission(Base):
     # Reported points before deadline penalties; unavailable for non-OK reports.
     score: Mapped[Optional[int]]
     applied_score: Mapped[Optional[int]]
+    run_id: Mapped[int | None] = mapped_column(ForeignKey(SubmissionRun.id, ondelete="SET NULL"))
+    response_score: Mapped[int | None]
     submit_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (Index("ix_submissions_user_task_time", "user_on_course_id", "task_id", "submit_time"),)
+    __table_args__ = (
+        Index("ix_submissions_user_task_time", "user_on_course_id", "task_id", "submit_time"),
+        UniqueConstraint("run_id", "task_id", name="uq_submissions_run_task"),
+    )
 
     user_on_course: Mapped["UserOnCourse"] = relationship(back_populates="submissions")
     task: Mapped["Task"] = relationship(back_populates="submissions")
