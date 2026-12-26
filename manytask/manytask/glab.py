@@ -62,7 +62,7 @@ def _course_template_profile_paths(profile_dir: Path) -> list[Path]:
         relative_parts = path.relative_to(profile_dir).parts
         if any(part.startswith(".") or part == "__pycache__" for part in relative_parts[:-1]):
             continue
-        if path.name.startswith(".") and path.name not in {".group.yml", ".task.yml"}:
+        if path.name.startswith(".") and path.name not in {".group.yml", ".task.yml", ".tasks.yml"}:
             continue
         if path.suffix in {".pyc", ".pyo"}:
             continue
