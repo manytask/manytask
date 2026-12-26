@@ -177,7 +177,14 @@ class Tester:
                 pipeline_conf = group_config.report_pipeline
         if pipeline_conf is None:
             pipeline_conf = self.testing_config.report_pipeline
-        return PipelineRunner(pipeline_conf, self.plugins, verbose=self.verbose)
+        # A failed task with a missing verdict and score would otherwise earn full credit.
+        stages = [
+            stage.model_copy(update={"args": {**stage.args, "verdict": "${{ task.verdict }}"}})
+            if stage.run == "report_score_manytask" and "verdict" not in stage.args
+            else stage
+            for stage in pipeline_conf
+        ]
+        return PipelineRunner(stages, self.plugins, verbose=self.verbose)
 
     def validate(self) -> None:
         # get all tasks

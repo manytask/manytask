@@ -542,6 +542,39 @@ class TestExporterOnSimple:
         assert (simple_export_folder / "task1" / "test.txt").read_text(encoding="utf-8") == "Some TODO: Your solution\n"
         assert (simple_export_folder / "task2" / "test.txt").read_text(encoding="utf-8") == "Will replace the file"
 
+    @pytest.mark.parametrize(
+        "patterns, restored",
+        [
+            ({"private_patterns": ["test.txt"]}, True),
+            ({"public_patterns": ["test.txt"]}, True),
+            ({"private_patterns": ["test.txt"], "ignore_patterns": ["test.txt"]}, False),
+            ({}, False),
+        ],
+    )
+    def test_private_export_keeps_stub_when_restoring_original(
+        self,
+        simple_exporter: Exporter,
+        tmp_path: Path,
+        patterns: dict[str, list[str]],
+        restored: bool,
+    ) -> None:
+        simple_exporter.structure_config = CheckerStructureConfig(**patterns)
+        public = tmp_path / "public"
+        private = tmp_path / "private"
+        simple_exporter.export_public(public)
+        simple_exporter.export_private(private)
+
+        stub = (public / "task2/test.txt").read_text()
+        assert stub == "Will replace the file"
+        assert not (public / "task2/test.txt.template").exists()
+        template = private / "task2/test.txt.template"
+        if restored:
+            assert (private / "task2/test.txt").read_text() == "Some"
+            assert template.read_text() == stub
+        else:
+            assert (private / "task2/test.txt").read_text() == stub
+            assert not template.exists()
+
     def test_export_public_does_not_commit_by_default(
         self,
         monkeypatch: pytest.MonkeyPatch,
