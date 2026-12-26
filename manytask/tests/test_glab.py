@@ -1,5 +1,6 @@
 import json
 from http import HTTPStatus
+from pathlib import Path
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -10,7 +11,14 @@ from gitlab.v4.objects import Group, GroupMember, Project, ProjectFork, User
 
 from manytask.abstract import RmsApiException
 from manytask.course import ProtectedBranchSettings
-from manytask.glab import GitLabApi, GitLabConfig, RmsUser, _make_public_repo_params, _make_students_group_params
+from manytask.glab import (
+    GitLabApi,
+    GitLabConfig,
+    RmsUser,
+    _course_template_profile_paths,
+    _make_public_repo_params,
+    _make_students_group_params,
+)
 from tests.constants import (
     TEST_FORK_ID,
     TEST_GROUP_ID,
@@ -335,6 +343,16 @@ def test_create_private_repo_deletes_project_when_registry_credentials_fail(gitl
         )
 
     project.delete.assert_called_once_with()
+
+
+def test_course_template_includes_shared_task_config(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    config = shared / ".tasks.yml"
+    config.touch()
+    (shared / ".hidden").touch()
+
+    assert _course_template_profile_paths(tmp_path) == [config]
 
 
 @pytest.mark.parametrize("language", ["python", "cpp", "bash", "go", "rust"])
