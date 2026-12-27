@@ -423,6 +423,40 @@ def test_skip_unchanged_checks_each_shared_task_editable_files(
     assert ("Skipping <one>" in result.output) is skip_unchanged
 
 
+def test_grade_private_export_skips_only_the_published_stub(tmp_path: Path) -> None:
+    student, reference = _create_course(tmp_path, skip_unchanged=True)
+    shared = reference / "group/shared"
+    task_config = shared / ".tasks.yml"
+    config = yaml.safe_load(task_config.read_text())
+    config["structure"] = {"private_patterns": [".*", "one.txt", "two.txt"]}
+    _write_yaml(task_config, config)
+    (shared / "one.txt").write_text("student one")
+    (shared / "one.txt.template").write_text("stub one")
+    (shared / "two.txt.template").write_text("stub two")
+    _expect_workspace(
+        reference,
+        {"one.txt": "student one", "two.txt": "reference two"},
+    )
+
+    exported = tmp_path / "exported"
+    result = CliRunner().invoke(cli, ["export-private", str(reference), str(exported)])
+    assert result.exit_code == 0, result.output
+
+    repository = git.Repo.init(student)
+    actor = git.Actor("Checker tests", "checker@example.com")
+    repository.index.commit("Empty course", author=actor, committer=actor)
+    (student / "group/shared/two.txt").write_text("stub two")
+    repository.index.add(["group/shared"])
+    repository.index.commit("Solve one and pull two", author=actor, committer=actor)
+
+    result = _grade(student, exported)
+
+    assert result.exit_code == 0, result.output
+    assert "Skipping <two>" in result.output
+    assert (student / "executed.txt").read_text().splitlines() == ["one"]
+    assert (student / "reported.txt").read_text().splitlines() == ["one"]
+
+
 @pytest.mark.parametrize("skip_unchanged", [False, True])
 def test_grade_only_reports_shared_task_changed_since_previous_commit(
     tmp_path: Path, skip_unchanged: bool

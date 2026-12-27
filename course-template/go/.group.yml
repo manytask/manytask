@@ -1,5 +1,9 @@
 version: 1
 
+# A cold grader container compiles the Go standard library on the first run.
+parameters:
+  timeout: 90
+
 # Go tasks run the solution together with a test driver via `go run`; a non-zero
 # exit code fails the stage. The solution (add.go) and the driver (test_*.go) are
 # both `package main` — the solution has no main(), each driver does, so exactly
