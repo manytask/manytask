@@ -578,6 +578,15 @@ class Exporter:
 
         return None
 
+    @staticmethod
+    def _classify_path(path: Path, config: CheckerStructureConfig) -> tuple[bool, bool]:
+        """Return (is_public, is_private). Public patterns take precedence."""
+        is_public = any(path.match(pattern) for pattern in config.public_patterns or [])
+        is_private = not is_public and any(
+            path.match(pattern) for pattern in config.private_patterns or []
+        )
+        return is_public, is_private
+
     def _should_skip_path(  # noqa: C901, PLR0911, PLR0912, PLR0913
         self,
         path: Path,
@@ -615,9 +624,7 @@ class Exporter:
             return True, False, False
 
         # If matches public patterns AND copy_public is False - skip
-        is_public = bool(
-            config.public_patterns and any(path.match(public_pattern) for public_pattern in config.public_patterns)
-        )
+        is_public, is_private = self._classify_path(path, config)
         if is_public and not copy_public:
             if self.verbose:
                 print_info(
@@ -627,12 +634,6 @@ class Exporter:
             return True, is_public, False
 
         # If matches private patterns AND copy_private is False - skip
-        # If it is public file - never consider it as private
-        is_private = bool(
-            not is_public
-            and config.private_patterns
-            and any(path.match(private_pattern) for private_pattern in config.private_patterns)
-        )
         if is_private and not copy_private:
             if self.verbose:
                 print_info(
@@ -891,6 +892,17 @@ class Exporter:
             )
             if should_skip:
                 continue
+
+            # The second pass of export-private restores protected originals.
+            # Keep their stubs alongside them for is_task_unchanged to compare.
+            if fill_templates and not copy_public and is_path_template_file:
+                original = path.with_suffix("")
+                if (
+                    any(self._classify_path(original, config))
+                    and not self._matches_ignore_patterns(original, config)
+                    and original.exists()
+                ):
+                    is_path_template_file = False
 
             if path.is_dir():
                 self._copy_directory(

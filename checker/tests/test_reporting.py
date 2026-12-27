@@ -187,10 +187,13 @@ def test_network_failure_does_not_prevent_later_task_and_report(
 
 
 @pytest.mark.parametrize("global_failure", [False, True])
+@pytest.mark.parametrize("explicit_verdict", [False, True])
 def test_failed_submissions_are_reported_without_score_outputs(
-    tmp_path: Path, mocker: MockerFixture, global_failure: bool
+    tmp_path: Path, mocker: MockerFixture, global_failure: bool, explicit_verdict: bool
 ) -> None:
     tester = _create_tester(tmp_path, mocker, {"first", "second"})
+    if not explicit_verdict:
+        del tester.testing_config.report_pipeline[0].args["verdict"]
     # Simulate compilation failing before the score-producing test stage runs.
     tester.testing_config.report_pipeline[0].args["score"] = (
         '${{ outputs.tests.percentage if task.verdict == "OK" else none }}'

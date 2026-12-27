@@ -63,6 +63,14 @@ def test_archive_rejects_symbolic_ref_and_oversize(student_repo: tuple[Path, str
         package_revision(repo, revision, max_entries=1)
 
 
+def test_snapshot_rejects_branch_named_like_a_commit_id(student_repo: tuple[Path, str]) -> None:
+    repo, revision = student_repo
+    branch = "a" * 64
+    git(repo, "branch", branch, revision)
+    with pytest.raises(RevisionUnavailable):
+        package_revision(repo, branch)
+
+
 def test_snapshot_does_not_discover_an_ancestor_repository(student_repo: tuple[Path, str]) -> None:
     repo, revision = student_repo
     with pytest.raises(RevisionUnavailable):

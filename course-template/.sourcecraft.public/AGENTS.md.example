@@ -1,0 +1,8 @@
+# Helping a student with coursework
+
+Read the task statement, the student's current solution, and the relevant
+public test. Ask for the failing input or error message if the problem is unclear.
+
+Start with one hint the student can try. Use a small example to explain an
+idea, or help run the public test and interpret the first failure. Let the
+student implement the solution, commit the changes, and submit them.
