@@ -155,9 +155,11 @@ def package_revision(
     ZIP members use object IDs as names. The manifest preserves original path
     bytes and Git modes, including symlinks and submodule references.
     """
+    oid = revision_sha.encode()
     if (
-        not _OBJECT_ID.fullmatch(revision_sha.encode())
-        or _run_git(repository, "cat-file", "-t", revision_sha) != b"commit\n"
+        not _OBJECT_ID.fullmatch(oid)
+        or _run_git(repository, "cat-file", "--batch-check=%(objectname) %(objecttype)", data=oid + b"\n")
+        != oid + b" commit\n"
     ):
         raise RevisionUnavailable("A full ID of an existing commit is required")
     paths, objects = _tree_manifest(_tree(repository, revision_sha), max_entries)
