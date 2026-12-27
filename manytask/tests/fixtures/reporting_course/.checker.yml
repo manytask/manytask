@@ -1,0 +1,23 @@
+version: 1
+structure:
+  ignore_patterns: [__pycache__, .pytest_cache]
+export:
+  destination: https://gitlab.example.test/reporting/public
+testing:
+  tasks_pipeline:
+    - name: Run the addition tests
+      run: run_pytest
+      args:
+        origin: ${{ global.temp_dir }}
+        target: ${{ task.task_sub_path }}/checks.py
+        timeout: 15
+  report_pipeline:
+    - name: Send the earned score to Manytask
+      run: report_score_manytask
+      args:
+        username: ${{ env.REPORT_USERNAME }}
+        task_name: ${{ task.task_name }}
+        score: null
+        report_url: ${{ env.REPORT_URL }}
+        report_token: ${{ env.REPORT_TOKEN }}
+        check_deadline: true

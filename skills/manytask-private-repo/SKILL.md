@@ -111,8 +111,13 @@ Manytask instance's RMS to accommodate a private repository on another host.
    run against trusted fixtures. Align the compiler, tests, deadlines and scores.
 5. Adapt `.checker.yml` (export, tests and score reporting), `.manytask.yml`
    (RMS, paths, schedule and UI), Dockerfiles and the selected provider's CI.
-   Point task links to the intended assignment or student repository. Use
-   small examples to check ambiguity in statements and known wrong solutions to
+   Set `ui.task_url_template` once in `.manytask.yml` for tasks that share a
+   layout. A task's `url` overrides the template. Omit it for regular tasks
+   and preserve intentional exceptions. For SourceCraft, default to the
+   [student task folder](references/sourcecraft.md#link-tasks-to-student-repositories)
+   unless the course specifies another destination. Verify the rendered links
+   against the assignment export.
+   Use small examples to check ambiguity in statements and known wrong solutions to
    check that tests catch the intended mistakes. For multi-task projects, test
    tasks individually with controlled dependencies and run the integrated flow
    with the reference solutions. In `.manytask.yml`, put each task's fields on

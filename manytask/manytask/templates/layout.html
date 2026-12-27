@@ -57,7 +57,7 @@
                             </a>
                         </li>
                     {% endif %}
-                    {% if has_role(username, ['instance_admin', 'namespace_admin'], app, course_name) %}
+                    {% if is_course_admin %}
                         <li class="nav-item">
                             <a class="nav-hover-underline nav-link px-3 position-relative {% if active_page == 'edit_course' %}active fw-semibold{% endif %}"
                                aria-current="{% if active_page == 'edit_course' %}page{% endif %}"

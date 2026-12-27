@@ -290,14 +290,6 @@ class MockStorageApiBase:
         return []
 
     @staticmethod
-    def get_courses_by_namespace_ids(_namespace_ids):
-        return []
-
-    @staticmethod
-    def get_courses_where_course_admin(_username):
-        return []
-
-    @staticmethod
     def get_namespace_by_id(_namespace_id, _username):
         raise PermissionError("No access to namespace")
 
