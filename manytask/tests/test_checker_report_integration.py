@@ -16,13 +16,22 @@ from werkzeug.serving import make_server
 from manytask.course import CourseConfig
 from manytask.main import create_app
 from manytask.mock_rms import MockRmsApi
-from manytask.models import Grade
+from manytask.models import Grade, Submission
 
 COURSE = Path(__file__).parent / "fixtures" / "reporting_course"
 
 
+@pytest.mark.usefixtures("tables")
+@pytest.mark.parametrize(
+    ("failure", "report_after_failure"),
+    [(None, False), ("task", False), ("task", True), ("global", False), ("global", True)],
+)
 def test_checker_reports_grade_to_postgres(
-    postgres_container: PostgresContainer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    postgres_container: PostgresContainer,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    failure: str | None,
+    report_after_failure: bool,
 ) -> None:
     database_url = postgres_container.get_connection_url()
     monkeypatch.setenv("DATABASE_URL", database_url)
@@ -50,6 +59,18 @@ def test_checker_reports_grade_to_postgres(
     app.storage_api.sync_user_on_course("reporting", student.username, course_admin=False)
 
     course_dir = shutil.copytree(COURSE, tmp_path / "course")
+    if failure:
+        config_path = course_dir / ".checker.yml"
+        config = yaml.safe_load(config_path.read_text())
+        testing = config["testing"]
+        testing["report_after_failure"] = report_after_failure
+        if failure == "task":
+            (course_dir / "python/add/solution.py").write_text("def add(left: int, right: int) -> int:\n    return 0\n")
+        else:
+            testing["global_pipeline"] = [
+                {"name": "Fail setup", "run": "run_script", "args": {"origin": ".", "script": "exit 1"}}
+            ]
+        config_path.write_text(yaml.safe_dump(config))
     bin_dir = Path(sys.executable).parent
     checker = bin_dir / "checker"
     assert checker.is_file(), "Install the editable checker in the Manytask test environment"
@@ -77,10 +98,18 @@ def test_checker_reports_grade_to_postgres(
             http_server.shutdown()
             server.join()
 
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == (1 if failure else 0), result.stdout + result.stderr
+    if failure:
+        expected = "Global pipeline failed" if failure == "global" else "Task pipelines failed"
+        assert expected in result.stdout + result.stderr
     engine = create_engine(database_url)
     try:
         with engine.connect() as connection:
-            assert connection.execute(select(Grade.score)).scalars().all() == [100]
+            assert connection.execute(select(Grade.score)).scalars().all() == ([] if failure else [100])
+            reports = connection.execute(select(Submission.verdict, Submission.score)).all()
+            if failure:
+                assert reports == ([("FAIL", None)] if report_after_failure else [])
+            else:
+                assert reports == [("OK", 100)]
     finally:
         engine.dispose()

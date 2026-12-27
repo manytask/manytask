@@ -7,6 +7,7 @@ from authlib.integrations.flask_client import OAuth
 
 from .config import ManytaskConfig, ManytaskFinalGradeConfig, ManytaskGroupConfig, ManytaskTaskConfig
 from .course import Course, CourseConfig, CourseStatus, ProtectedBranchSettings
+from .submission_contract import ProviderPush, RunRegistration, SubmissionReceipt
 from .verdict import SubmissionVerdict
 
 
@@ -85,6 +86,7 @@ class SubmissionReport:
     submit_time: datetime
     verdict: SubmissionVerdict = SubmissionVerdict.OK
     score: int | None = None
+    run_id: int | None = None
 
 
 @dataclass
@@ -212,12 +214,15 @@ class StorageApi(ABC):
         task_name: str,
         submission: SubmissionReport,
         update_fn: Callable[..., Any] | None = None,
-    ) -> int:
-        """Append a report for an enrolled user, atomically updating the score only for OK.
-
-        Return the resulting task score; OK reports require an update function.
-        """
+    ) -> SubmissionReceipt:
+        """Store an attempt and score atomically, or return the receipt for a replay."""
         ...
+
+    @abstractmethod
+    def register_submission_push(self, push: ProviderPush) -> int: ...
+
+    @abstractmethod
+    def start_submission_run(self, push_id: int, registration: RunRegistration) -> int: ...
 
     @abstractmethod
     def create_course(
