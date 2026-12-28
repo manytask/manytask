@@ -715,7 +715,12 @@ class DataBaseApi(StorageApi):
         previous = session.scalar(select(models.Submission).filter_by(run_id=run.id, task_id=task.id))
         if previous is None:
             return None
-        if previous.verdict != submission.verdict.value or previous.score != submission.score:
+        # Reports accepted before the migration only have points. Their original input is unknown.
+        if previous.score_input is None:
+            same_score = previous.score == submission.score
+        else:
+            same_score = previous.score_input == submission.score_input
+        if previous.verdict != submission.verdict.value or not same_score:
             raise SubmissionConflict("A different result was already accepted for this run and task")
         assert previous.response_score is not None
         return SubmissionReceipt(
@@ -760,6 +765,7 @@ class DataBaseApi(StorageApi):
                         task_id=task.id,
                         verdict=submission.verdict.value,
                         score=submission.score,
+                        score_input=submission.score_input,
                         applied_score=final_score if submission.verdict is SubmissionVerdict.OK else None,
                         submit_time=submission.submit_time,
                         run_id=submission.run_id,

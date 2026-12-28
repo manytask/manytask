@@ -980,6 +980,7 @@ def test_report_keeps_every_attempt_and_default_verdict(submission_app: Any, ses
     assert [submission.applied_score for submission in submissions] == [90, None, 90, None, 90]
     assert len({submission.id for submission in submissions}) == len(attempts)
     for submission in submissions:
+        assert submission.score_input is None
         assert submission.user_on_course.user.username == TEST_USERNAME
         assert submission.user_on_course.course.name == FIRST_COURSE_NAME
         assert submission.task.name == "task_0_0"
@@ -2726,6 +2727,92 @@ def test_store_zero_score_does_not_mark_large_task_solved(db_api_with_initialize
 
     db_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, "task_5_0", _set_value(1))
     assert db_api.get_solved_tasks(FIRST_COURSE_NAME, TEST_USERNAME) == {"task_5_0"}
+
+
+def _assert_original_receipt(first: Response, retry: Response) -> None:
+    assert retry.status_code == HTTPStatus.OK
+    assert retry.json["score"] == first.json["score"]
+    assert retry.json["verdict"] == first.json["verdict"]
+    for field in ("commit_time", "submit_time"):
+        assert datetime.fromisoformat(retry.json[field]) == datetime.fromisoformat(first.json[field])
+
+
+@pytest.fixture
+def registered_run_id(submission_app: Any, session: Session) -> int:
+    db = submission_app.storage_api
+    user = session.query(User).filter_by(username=TEST_USERNAME).one()
+    push_id = db.register_submission_push(
+        ProviderPush("gitlab", "event-score", "repo-1", "a" * 40, "b" * 40, FIRST_COURSE_NAME, user.rms_id)
+    )
+    return db.start_submission_run(push_id, RunRegistration("job", ("task_0_0",), "config-1", "0.5"))
+
+
+@pytest.mark.parametrize(
+    ("first", "retry", "expected_status"),
+    [
+        ("0.5", "0.5", HTTPStatus.OK),
+        ("0.5", "0.50", HTTPStatus.OK),
+        ("0.5", "0.25", HTTPStatus.CONFLICT),
+        ("0.5", "50", HTTPStatus.CONFLICT),
+        ("50", "0.25", HTTPStatus.CONFLICT),
+        ("50", "+050", HTTPStatus.OK),
+        (None, None, HTTPStatus.OK),
+        (None, "100", HTTPStatus.CONFLICT),
+    ],
+)
+def test_versioned_retry_after_maximum_changes(
+    submission_app: Any,
+    session: Session,
+    registered_run_id: int,
+    first: str | None,
+    retry: str | None,
+    expected_status: HTTPStatus,
+) -> None:
+    task = session.query(Task).filter_by(name="task_0_0").one()
+    task.score = 100
+    session.commit()
+    accepted = _post_submission(submission_app, score=first, run_id=registered_run_id)
+    assert accepted.status_code == HTTPStatus.OK
+    original_points = 100 if first is None else 50
+    assert accepted.json["score"] == original_points
+
+    task.score = 200
+    session.commit()
+    manual_score = 65
+    submission_app.storage_api.store_score(FIRST_COURSE_NAME, TEST_USERNAME, task.name, lambda *_: manual_score)
+    retried = _post_submission(submission_app, score=retry, run_id=registered_run_id)
+    assert retried.status_code == expected_status
+    if expected_status == HTTPStatus.OK:
+        _assert_original_receipt(accepted, retried)
+    session.expire_all()
+    assert session.query(Submission).one().score == original_points
+    assert session.query(Grade).one().score == manual_score
+
+
+def test_versioned_retry_preserves_failure(submission_app: Any, session: Session, registered_run_id: int) -> None:
+    first = _post_submission(submission_app, verdict="FAIL", score="unavailable", run_id=registered_run_id)
+    retry = _post_submission(submission_app, verdict="FAIL", run_id=registered_run_id)
+    assert first.status_code == HTTPStatus.OK
+    _assert_original_receipt(first, retry)
+    assert _post_submission(submission_app, score="0", run_id=registered_run_id).status_code == HTTPStatus.CONFLICT
+    assert session.query(Submission).one().score_input is None
+    assert session.query(Grade).count() == 0
+
+
+def test_retry_of_report_stored_before_score_input_migration(
+    submission_app: Any, session: Session, registered_run_id: int
+) -> None:
+    accepted = _post_submission(submission_app, score="50", run_id=registered_run_id)
+    assert accepted.status_code == HTTPStatus.OK
+    migration = import_module("manytask.migrations.versions.d2a3a72e6a2b_submission_score_input")
+    with Operations.context(MigrationContext.configure(session.connection())):
+        migration.downgrade()
+        migration.upgrade()
+    session.expire_all()
+    assert session.query(Submission).one().score_input is None
+    retry = _post_submission(submission_app, score="50", run_id=registered_run_id)
+    _assert_original_receipt(accepted, retry)
+    assert _post_submission(submission_app, score="51", run_id=registered_run_id).status_code == HTTPStatus.CONFLICT
 
 
 def test_versioned_report_deduplication_and_run_scope(submission_app: Any, session: Session) -> None:
