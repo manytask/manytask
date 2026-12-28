@@ -23,6 +23,8 @@ same reading order as the website sidebar; numbering restarts in each directory.
 6. [Manytask configuration](03_teachers/06_manytask_configuration.md)
 7. [Running the course](03_teachers/07_running_course.md)
 8. [Checker pipelines and plugins](03_teachers/08_checker_pipelines_and_plugins.md)
+9. [Prepare a private repository with an agent](03_teachers/09_private_repo_with_agent.md)
+10. [Grading FAQ](03_teachers/10_grading_questions.md)
 
 ## 04 — For administrators
 
