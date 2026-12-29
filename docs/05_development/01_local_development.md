@@ -55,6 +55,41 @@ After the script finishes, Manytask is available at [http://localhost:8081/](htt
 
 Continue with [Adding a course](#adding-a-course) below.
 
+## Test the private submission archive
+
+To run the archive integration test on its own, start Docker and install OpenSSL with support for `req -addext`.
+Run these commands from `manytask/` with the component's development dependencies installed (`make install-deps`).
+
+```bash
+# On macOS with Colima
+export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"
+
+make test-s3
+```
+
+The test creates a temporary Git repository, PostgreSQL database and SeaweedFS server. It archives the committed
+revision, checks the manifest, SHA-256 and server-side encryption, and expects an anonymous download to return
+HTTP 403. It restarts SeaweedFS and compares the downloaded ZIP with the original snapshot. The test uses a
+random loopback port and removes its own volume on exit. It runs independently of GitLab and the dev stack.
+
+To use S3 with the full development stack, run the startup script with the optional flag.
+
+```bash
+./scripts/start_local_dev.sh --with-s3
+```
+
+The script generates local credentials and a self-signed certificate under the ignored `.tmp/s3/` directory.
+Only Manytask and SeaweedFS join the archive network. Manytask connects to `https://s3:8333` and verifies the
+local certificate. SeaweedFS creates the private `manytask-submissions` bucket and keeps objects and encryption
+keys in the `archive_data` volume. Use synthetic submissions for local testing.
+
+This enables the archive backend. Archiving GitLab pushes automatically requires a separate push handler.
+To stop the stack and keep its data, run the command below. Start without `--with-s3` to return to the default setup.
+
+```bash
+docker compose --env-file .env -f compose/docker-compose.development.yml -f compose/docker-compose.s3.yml down
+```
+
 ## Manual setup (using an existing GitLab)
 
 ### Step 1 — Create a Personal Access Token in GitLab
