@@ -423,6 +423,46 @@ def test_create_private_repo_in_nested_group(gitlab, mock_gitlab_group):
     assert params["namespace_id"] == nested_group.id
 
 
+@pytest.mark.parametrize(
+    ("parent_id", "name", "path", "existing_parent_id", "reuse"),
+    [
+        (None, "Course", "course", None, True),
+        (None, "course", "old-course", None, False),
+        (None, "course", "course", 10, False),
+        (10, "Course", "course", 10, True),
+        (10, "course", "old-course", 10, False),
+    ],
+)
+def test_create_course_group_reuses_only_matching_path_and_parent(
+    gitlab: tuple[GitLabApi, MagicMock],
+    parent_id: int | None,
+    name: str,
+    path: str,
+    existing_parent_id: int | None,
+    reuse: bool,
+) -> None:
+    api, client = gitlab
+    existing = create_mock_gitlab_group(TEST_GROUP_ID, name, name)
+    existing.path = path
+    existing.parent_id = existing_parent_id
+    if parent_id is None:
+        client.groups.list.return_value = [existing]
+    else:
+        parent = MagicMock()
+        parent.subgroups.list.return_value = [existing]
+        client.groups.get.side_effect = {parent_id: parent, existing.id: existing}.__getitem__
+    client.groups.create.return_value.id = TEST_GROUP_ID + 1
+
+    group_id = api.create_course_group(parent_id, "Course", "course")
+
+    if reuse:
+        client.groups.create.assert_not_called()
+        assert group_id == existing.id
+    else:
+        client.groups.create.assert_called_once()
+        assert group_id == client.groups.create.return_value.id
+
+
 def test_create_students_group(gitlab, mock_gitlab_group):
     gitlab_api, mock_gitlab_instance = gitlab
     mock_gitlab_instance.groups.get.side_effect = [

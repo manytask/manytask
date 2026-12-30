@@ -638,7 +638,7 @@ class GitLabApi(RmsApi, AuthApi):
                 groups = self._gitlab.groups.list(get_all=True, search=course_slug)
 
             for group in groups:
-                if course_slug in {group.name, group.path}:
+                if group.path == course_slug and group.parent_id == parent_group_id:
                     logger.warning("The course group already exists for %s", course_slug)
                     return group.id
 
