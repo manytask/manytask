@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import sys
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -18,7 +20,7 @@ from .configs import (
     ManytaskConfig,
 )
 from .course import Course, FileSystemTask
-from .exceptions import CheckerValidationError, TestingError
+from .exceptions import CheckerException, CheckerValidationError, TestingError
 from .exporter import Exporter
 from .tester import Tester
 from .utils import print_ascii_tag, print_info
@@ -286,6 +288,48 @@ def check(  # noqa: PLR0913
         raise e
         sys.exit(1)
     print_info("TESTING PASSED", color="green")
+
+
+@cli.command()
+@click.argument("root", type=ClickReadableDirectory)
+@click.argument("reference_root", type=ClickReadableDirectory)
+@click.option("-t", "--task", multiple=True, help="Limit to a task name. Repeatable.")
+@click.option(
+    "--margin",
+    type=float,
+    default=0.30,
+    help="Extra runtime fraction for suggested upper limits. Does not affect grading.",
+)
+def benchmark(
+    root: Path, reference_root: Path, task: tuple[str, ...], margin: float
+) -> None:
+    """Run golden C++ benchmarks from ROOT in a disposable REFERENCE_ROOT.
+
+    Requires a configured build-relwithdebinfo Ninja tree. Copies golden
+    sources into it, skips tests and reporting, and leaves ROOT unchanged.
+    """
+    from .benchmark import BenchmarkRunner
+
+    if not math.isfinite(margin) or margin < 0:
+        raise click.BadParameter(
+            "must be finite and nonnegative", param_hint="--margin"
+        )
+    root, reference_root = root.resolve(), reference_root.resolve()
+    if root.is_relative_to(reference_root) or reference_root.is_relative_to(root):
+        raise click.UsageError("Use separate, non-overlapping source and build trees.")
+    if not (reference_root / "build-relwithdebinfo/build.ninja").is_file():
+        raise click.UsageError(
+            "Configure REFERENCE_ROOT/build-relwithdebinfo with Ninja first."
+        )
+
+    try:
+        course = Course(ManytaskConfig.from_yaml(root / MANYTASK_CONFIG), root)
+        config = CheckerConfig.from_yaml(root / CHECKER_CONFIG)
+        BenchmarkRunner(course, config).calibrate(
+            reference_root, task, Decimal(str(margin))
+        )
+    except CheckerException as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _parse_timestamp(

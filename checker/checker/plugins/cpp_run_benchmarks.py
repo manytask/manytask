@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import tempfile
 import xml.etree.ElementTree as ET
+from decimal import Decimal
 from pathlib import Path
 
 from pydantic import Field
 
 from checker.exceptions import PluginExecutionFailed
+from checker.plugins.cpp.calibration import explain_failure, report_measurements
 from checker.plugins.firejail import SafeRunScriptPlugin
 from checker.utils import print_info
 
@@ -18,6 +20,10 @@ class CppRunBenchmarksPlugin(PluginABC):
     name = "cpp_run_benchmarks"
     _REPORT = "report.txt"
     _REPORT_XML = "report.xml"
+
+    def __init__(self, *, margin: Decimal | None = None) -> None:
+        # Only the teacher CLI supplies a margin. Grading never suggests limits.
+        self.margin = margin
 
     class Args(PluginABC.Args):
         root: Path
@@ -64,9 +70,13 @@ class CppRunBenchmarksPlugin(PluginABC):
         return result
 
     @staticmethod
-    def _check_results(args: Args, tree: ET.ElementTree[ET.Element[str]]) -> None:
+    def _check_results(
+        args: Args, tree: ET.ElementTree[ET.Element[str]], margin: Decimal | None = None
+    ) -> None:
         results = CppRunBenchmarksPlugin._parse_xml(tree)
         targets = CppRunBenchmarksPlugin._parse_benchmark_values(args)
+        if margin is not None:
+            report_measurements(tree, results, targets, margin)
         if results.keys() != targets.keys():
             raise RuntimeError("Keys are different")
 
@@ -85,7 +95,12 @@ class CppRunBenchmarksPlugin(PluginABC):
 
     @staticmethod
     def _run_benchmarks(
-        args: Args, tmp_dir: Path, build_dir: Path, target: str, verbose: bool
+        args: Args,
+        tmp_dir: Path,
+        build_dir: Path,
+        target: str,
+        verbose: bool,
+        margin: Decimal | None = None,
     ) -> None:
         for name in args.show_env_variables:
             print_info(f"{name} is set to `{os.getenv(name)}`")
@@ -106,9 +121,13 @@ class CppRunBenchmarksPlugin(PluginABC):
         )
         try:
             SafeRunScriptPlugin()._run(run_args, verbose=verbose)
+        except PluginExecutionFailed as exc:
+            if margin is not None:
+                explain_failure(xml_path, exc, margin)
+            raise
         finally:
             CppRunBenchmarksPlugin._print_logs(tmp_dir)
-        CppRunBenchmarksPlugin._check_results(args, ET.parse(xml_path))
+        CppRunBenchmarksPlugin._check_results(args, ET.parse(xml_path), margin)
 
     def _run(self, args: Args, *, verbose: bool = False) -> PluginOutput:  # type: ignore[override]
         if args.benchmark is None:
@@ -123,5 +142,6 @@ class CppRunBenchmarksPlugin(PluginABC):
                 build_dir=build_dir,
                 target=args.benchmark,
                 verbose=verbose,
+                margin=self.margin,
             )
         return PluginOutput(output="Benchmark is passed")
