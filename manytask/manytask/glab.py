@@ -242,6 +242,8 @@ class GitLabApi(RmsApi, AuthApi):
             if exc.response_code != HTTPStatus.NOT_FOUND:
                 raise
         else:
+            if project.path_with_namespace != course_public_repo:
+                raise RmsApiException("GitLab redirected the reserved public path to another project")
             logger.info("Project %s already exists", course_public_repo)
             if project.merge_requests_access_level != "disabled" or project.public_jobs:
                 project.merge_requests_access_level = "disabled"
