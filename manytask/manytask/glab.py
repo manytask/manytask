@@ -21,7 +21,7 @@ from authlib.integrations.flask_client import OAuth
 from gitlab.exceptions import GitlabAuthenticationError, GitlabCreateError, GitlabGetError
 
 from .abstract import AuthApi, AuthenticatedUser, RmsApi, RmsApiException, RmsUser
-from .course import ProtectedBranchSettings
+from .course import Course, ProtectedBranchSettings
 from .utils.generic import check_oauth_authenticated
 
 logger = logging.getLogger(__name__)
@@ -743,6 +743,28 @@ class GitLabApi(RmsApi, AuthApi):
             return True
         except GitlabGetError:
             return False
+
+    @property
+    def verify_ssl(self) -> bool:
+        return self._verify_ssl
+
+    def resolve_submission_project(self, course: Course, project_id: str) -> tuple[str, RmsUser]:
+        """Resolve the actual GitLab project and its Manytask-provisioned student."""
+        try:
+            project = self._gitlab.projects.get(project_id)
+            project_path = project.path_with_namespace
+            fork = getattr(project, "forked_from_project", {})
+            if (
+                project_path != f"{course.gitlab_course_students_group}/{project.path}"
+                or not isinstance(fork, dict)
+                or fork.get("path_with_namespace") != course.gitlab_course_public_repo
+            ):
+                raise RmsApiException("GitLab project is outside the course's student repositories")
+            user = self.get_rms_user_by_username(project.path)
+            project.members_all.get(_validate_and_convert_user_id(user.id))
+            return project_path, user
+        except GitlabGetError as error:
+            raise RmsApiException("GitLab project or student membership was not found") from error
 
     def list_group_projects(self, group_path: str) -> list[str]:
         group = self._get_group_by_name(group_path)

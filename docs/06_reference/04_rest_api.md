@@ -35,3 +35,11 @@ and use the AWS SDK credential chain for the app's restricted read/write identit
 Each push has its own archive state. The app verifies stored bytes against the SHA-256 digest
 before marking a snapshot ready. Missing revisions, oversized snapshots and unverified uploads
 remain visible to operators for retry.
+
+For GitLab push ingestion, register a Push Hook for the pilot course at
+`POST /api/<course_name>/submissions/gitlab/push`. Configure its secret as
+`MANYTASK_GITLAB_SUBMISSION_WEBHOOK_TOKEN` and provide a read-only repository credential through
+`MANYTASK_GITLAB_SUBMISSION_READ_TOKEN` on the Manytask server.
+The server resolves the project and enrollment, saves the GitLab event ID and push range,
+and fetches the exact commit into a temporary bare repository for archiving.
+Replaying the GitLab event retries an incomplete archive.
