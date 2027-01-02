@@ -16,7 +16,7 @@ RUN uv sync --locked --no-install-project
 
 FROM python:3.14-alpine AS app
 
-RUN apk add --no-cache curl \
+RUN apk add --no-cache curl git \
     && rm -rf /var/cache/apk/*
 
 # Set up Yandex.Cloud certificate
