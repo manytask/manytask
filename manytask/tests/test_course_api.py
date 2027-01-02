@@ -7,9 +7,13 @@ from unittest.mock import patch
 
 import pytest
 from flask import json
+from flask.testing import FlaskClient
+from requests_mock import ANY, Mocker
 
+from manytask.glab import GitLabApi, GitLabConfig
 from manytask.mock_auth import MockAuthApi
 from manytask.models import Course, User, UserOnNamespaceRole
+from tests.constants import TEST_TOKEN
 from tests.helpers import (
     assert_forbidden_admin_only,
     assert_not_json_rejected,
@@ -606,3 +610,68 @@ def test_retry_course_creation_reuses_partial_setup(client_with_db, mock_session
     second = post_json(client_with_db, "/api/admin/courses", payload)
     assert second.status_code == HTTPStatus.CREATED
     assert app.rms_api.namespace_groups[f"{test_namespace['slug']}/retry-course"] == group_id
+
+
+@pytest.mark.parametrize(
+    ("course_path", "other_path", "other_name"),
+    [
+        pytest.param("python", "test-university/python", "Python 2025", id="root-course-vs-university-course"),
+        pytest.param(
+            "test-university/python", "test-university/python-2025", "python", id="old-course-matches-only-by-name"
+        ),
+    ],
+)
+def test_gitlab_creates_students_in_the_requested_course(
+    client_with_db: FlaskClient,
+    test_namespace: dict[str, Any],
+    requests_mock: Mocker,
+    course_path: str,
+    other_path: str,
+    other_name: str,
+) -> None:
+    """Retry setup when the right course already exists but another group appears first in GitLab search."""
+    api = GitLabApi(GitLabConfig(base_url="https://gitlab.test", admin_token=TEST_TOKEN))
+    groups = f"{api.base_url}/api/v4/groups"
+    headers = {"Content-Type": "application/json"}
+    university = test_namespace["gitlab_group_id"]
+    in_namespace = "/" in course_path
+
+    # No students group exists yet. The course search below has two matches.
+    requests_mock.get(ANY, status_code=HTTPStatus.NOT_FOUND)
+    requests_mock.get(groups, json=[], headers=headers)
+    search = groups
+    namespace_id = 0
+    if in_namespace:
+        namespace_id = test_namespace["id"]
+        requests_mock.get(f"{groups}/{university}", json={"id": university}, headers=headers)
+        search = f"{groups}/{university}/subgroups"
+    matches = [
+        {"id": 21, "name": other_name, "path": other_path.split("/")[-1], "parent_id": university},
+        {"id": 22, "name": "Python 2026", "path": "python", "parent_id": university if in_namespace else None},
+    ]
+    requests_mock.get(f"{search}?search=python", json=matches, headers=headers)
+    for group in matches:
+        requests_mock.get(f"{groups}/{group['id']}", json=group, headers=headers)
+    create_group = requests_mock.post(groups, json={"id": 23}, status_code=HTTPStatus.CREATED, headers=headers)
+    requests_mock.get(f"{groups}/23", json={"id": 23}, headers=headers)
+
+    with (
+        patch.object(client_with_db.application, "rms_api", api),
+        patch.object(api, "create_public_repo"),
+        patch.object(api, "configure_course_manytask_token"),
+    ):
+        response = post_json(
+            client_with_db,
+            "/api/admin/courses",
+            {"namespace_id": namespace_id, "course_name": "Python 2026", "slug": "python"},
+        )
+
+    assert response.status_code == HTTPStatus.CREATED
+    data = response.get_json()
+    assert data["gitlab_course_group"] == course_path
+    assert create_group.call_count == 1, "Only the students group should be new on retry"
+    paths = {21: other_path, 22: course_path}
+    sent = create_group.last_request.json()
+    actual = f"{paths[sent['parent_id']]}/{sent['path']}"
+    expected = data["gitlab_course_students_group"]
+    assert actual == expected, f"Manytask reports {expected} but asks GitLab to create {actual}"
