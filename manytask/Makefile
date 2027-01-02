@@ -14,7 +14,7 @@ MANYTASK_CONFIG_OUT ?= .manytask.yml
 TESTCONTAINERS_RYUK_DISABLED ?= true
 export TESTCONTAINERS_RYUK_DISABLED
 
-.PHONY: dev test reset-dev clean-db lint setup install-deps check check-colima makemigrations migrate downgrade history docs test-colima copy-common-config run-manytask-tests run-js-tests
+.PHONY: dev test test-s3 reset-dev clean-db lint setup install-deps check check-colima makemigrations migrate downgrade history docs test-colima copy-common-config run-manytask-tests run-js-tests
 
 check: lint test
 
@@ -36,6 +36,10 @@ reset-dev: clean-db
 	$(DOCKER_COMPOSE_DEV) up --build
 
 test: copy-common-config install-deps run-manytask-tests
+
+test-s3:
+	MANYTASK_TEST_S3=1 .venv/bin/python -m pytest -o addopts= --cov-report term-missing --cov=$(ROOT_DIR) \
+		tests/test_db_api.py::test_private_s3_archive
 
 run-js-tests:
 	node --test tests/js/*.test.cjs

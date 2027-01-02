@@ -1,0 +1,51 @@
+# Optional overlay for docker-compose.development.yml.
+services:
+    manytask:
+        env_file:
+            - ../.tmp/s3/client.env
+        environment:
+            MANYTASK_SUBMISSION_ARCHIVE_BUCKET: manytask-submissions
+            MANYTASK_SUBMISSION_ARCHIVE_ENDPOINT: https://s3:8333
+            AWS_CA_BUNDLE: /run/s3.crt
+            AWS_DEFAULT_REGION: us-east-1
+        volumes:
+            - ../.tmp/s3/server/tls.crt:/run/s3.crt:ro
+        networks:
+            - archive
+        depends_on:
+            s3:
+                condition: service_healthy
+
+    s3:
+        image: chrislusf/seaweedfs:4.59
+        command:
+            - mini
+            - -dir=/data
+            - -bucket=manytask-submissions
+            - -s3.config=/config/s3.json
+            - -s3.cert.file=/config/tls.crt
+            - -s3.key.file=/config/tls.key
+            - -admin.ui=false
+            - -webdav=false
+            - -master.telemetry=false
+        volumes:
+            - ../.tmp/s3/server:/config:ro
+            - archive_data:/data
+        networks:
+            - archive
+        healthcheck:
+            test:
+                - CMD-SHELL
+                - >-
+                    curl -fsS -o /dev/null http://localhost:8888/buckets/manytask-submissions/ &&
+                    test "$$(curl --cacert /config/tls.crt -sS -o /dev/null -w '%{http_code}' https://localhost:8333/)" = 403
+            interval: 2s
+            timeout: 5s
+            retries: 30
+
+networks:
+    archive:
+        internal: true
+
+volumes:
+    archive_data:

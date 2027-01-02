@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -58,7 +59,8 @@ from manytask.models import (
     UserOnNamespace,
     UserOnNamespaceRole,
 )
-from manytask.submission_archive import archive_submission
+from manytask.revision_snapshot import package_revision
+from manytask.submission_archive import archive_submission, read_archive
 from manytask.submission_contract import ArchiveState, ProviderPush, RunRegistration, SubmissionConflict
 from manytask.utils.flask import get_courses
 from manytask.verdict import SubmissionVerdict
@@ -96,6 +98,7 @@ from tests.constants import (
     USER_EXPECTED,
 )
 from tests.helpers import make_flask_app, register_rms_user
+from tests.local_s3 import assert_private_zip, connect_archive, local_s3
 from tests.test_revision_snapshot import build_student_repo
 
 
@@ -2765,13 +2768,40 @@ def test_versioned_report_deduplication_and_run_scope(submission_app: Any, sessi
     assert session.query(Submission).count() == expected_attempts
 
 
-def test_snapshot_verification_and_retry(submission_app: Any, session: Session, tmp_path: Path) -> None:
-    db_api = submission_app.storage_api
+def _register_snapshot(db_api: DataBaseApi, session: Session, tmp_path: Path) -> tuple[Path, str, int]:
     rms_id = session.query(User).filter_by(username=TEST_USERNAME).one().rms_id
     repo, revision = build_student_repo(tmp_path)
     push = ProviderPush("gitlab", "event-snapshot", "repo-1", revision, None, FIRST_COURSE_NAME, rms_id)
-    push_id = db_api.register_submission_push(push)
+    return repo, revision, db_api.register_submission_push(push)
 
+
+@pytest.mark.skipif(os.getenv("MANYTASK_TEST_S3") != "1", reason="Run make test-s3 to start SeaweedFS")
+def test_private_s3_archive(
+    submission_app: Any, session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_api = submission_app.storage_api
+    repo, revision, push_id = _register_snapshot(db_api, session, tmp_path)
+    expected = package_revision(repo, revision)
+    with local_s3(monkeypatch) as compose:
+        archive = connect_archive(compose, monkeypatch)
+        result = archive_submission(db_api, archive, push_id, repo)
+        assert result.state is ArchiveState.READY
+        assert result.object is not None
+        assert result.object.sha256 == expected.sha256
+        assert result.object.manifest == expected.manifest
+        assert db_api.get_submission_archive(push_id) == result
+
+        assert_private_zip(result.object.key)
+
+        compose.stop(down=False)
+        compose.start()
+        restarted = connect_archive(compose, monkeypatch)
+        assert read_archive(restarted, result.object) == expected.content
+
+
+def test_snapshot_verification_and_retry(submission_app: Any, session: Session, tmp_path: Path) -> None:
+    db_api = submission_app.storage_api
+    repo, revision, push_id = _register_snapshot(db_api, session, tmp_path)
     archive = MagicMock()
     assert db_api.get_submission_archive(push_id).state is ArchiveState.PENDING
     assert archive_submission(db_api, archive, push_id, repo, max_bytes=8).state is ArchiveState.TOO_LARGE

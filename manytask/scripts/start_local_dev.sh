@@ -11,6 +11,8 @@ COMPOSE_FILE="${COMPOSE_FILE:-./compose/docker-compose.development.yml}"
 GITLAB_URL="${GITLAB_URL:-http://localhost:8929}"
 SETUP_SCRIPT="${SETUP_SCRIPT:-./scripts/setup_local_gitlab.sh}"
 
+compose=(docker compose --env-file .env -f "${COMPOSE_FILE}")
+
 log() { echo "[INFO] $*"; }
 err() { echo "[ERROR] $*" >&2; }
 
@@ -56,7 +58,7 @@ ensure_env_file() {
 
 start_containers() {
     log "Building and starting Docker containers..."
-    docker compose --env-file .env -f "${COMPOSE_FILE}" up --build -d
+    "${compose[@]}" up --build -d
     log "Containers started."
 }
 
@@ -99,7 +101,7 @@ setup_gitlab() {
 
 restart_manytask() {
     log "Restarting Manytask with new environment variables..."
-    docker compose --env-file .env -f "${COMPOSE_FILE}" up -d manytask
+    "${compose[@]}" up -d manytask
     log "Manytask restarted."
 }
 
@@ -120,25 +122,35 @@ show_success_message() {
     echo "  Password:    changeme123!"
     echo ""
     echo "Commands:"
-    echo "  Check status: docker compose --env-file .env -f ${COMPOSE_FILE} ps"
+    echo "  Check status: ${compose[*]} ps"
     echo "  View logs:    docker logs -f test-manytask"
     echo "                docker logs -f manytask_gitlab"
     echo "  Restart Manytask:"
     echo "                docker restart test-manytask"
     echo "  Rebuild and restart Manytask:"
-    echo "                docker compose --env-file .env -f ${COMPOSE_FILE} up --build --no-deps -d manytask"
+    echo "                ${compose[*]} up --build --no-deps -d manytask"
     echo "  Rebuild and restart docs:"
-    echo "                docker compose --env-file .env -f ${COMPOSE_FILE} up --build --no-deps -d docs"
-    echo "  Stop all:     docker compose --env-file .env -f ${COMPOSE_FILE} down"
+    echo "                ${compose[*]} up --build --no-deps -d docs"
+    echo "  Stop all:     ${compose[*]} down"
     echo ""
 }
 
 main() {
+    if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--with-s3" ) ]]; then
+        err "Usage: $0 [--with-s3]"
+        exit 2
+    fi
+
     log "Starting local development environment..."
     echo ""
 
     check_requirements
     ensure_env_file
+    if [[ ${1:-} == --with-s3 ]]; then
+        log "Preparing the local submission archive..."
+        bash ./scripts/setup_local_s3.sh
+        compose+=(-f ./compose/docker-compose.s3.yml)
+    fi
     start_containers
     wait_for_gitlab
     setup_gitlab
