@@ -14,8 +14,7 @@ def git(repository: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(repository), *args], text=True, stderr=subprocess.DEVNULL).strip()
 
 
-@pytest.fixture
-def student_repo(tmp_path: Path) -> tuple[Path, str]:
+def build_student_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "student"
     repo.mkdir()
     git(repo, "init")
@@ -31,6 +30,11 @@ def student_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "private_test.py").write_bytes(b"private overlay")
     (tmp_path / "reference.py").write_bytes(b"private symlink target")
     return repo, revision
+
+
+@pytest.fixture
+def student_repo(tmp_path: Path) -> tuple[Path, str]:
+    return build_student_repo(tmp_path)
 
 
 def test_snapshot_is_exact_and_deterministic(student_repo: tuple[Path, str]) -> None:

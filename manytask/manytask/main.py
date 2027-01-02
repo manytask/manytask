@@ -18,6 +18,7 @@ from manytask.mock_auth import MockAuthApi
 from manytask.mock_rms import MockRmsApi
 
 from . import abstract, config, course, database, glab, local_config, sourcecraft, yandex_id
+from .submission_archive import ArchiveStore, configured_archive
 from .utils.rms_settings import schedule_rms_settings_reconcile
 
 MAX_AGE_IN_SECONDS = 86400
@@ -65,6 +66,7 @@ class CustomFlask(Flask):
     rms_api: abstract.RmsApi
     auth_api: abstract.AuthApi
     storage_api: abstract.StorageApi
+    submission_archive: ArchiveStore | None = None
 
     manytask_version: str | None = None
 
@@ -172,7 +174,7 @@ def create_app(*, debug: bool | None = None, test: bool = False) -> CustomFlask:
         app.auth_api = MockAuthApi()
         app.rms_api = MockRmsApi(base_url=app.app_config.gitlab_url)
 
-    app.storage_api = _database_storage_setup()
+    app.storage_api, app.submission_archive = _database_storage_setup(), configured_archive()
     app.csrf = CSRFProtect(app)
 
     # read VERSION file to get a version
