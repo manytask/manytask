@@ -2,6 +2,39 @@
 
 This guide explains how to set up a local development environment for Manytask, with both Manytask and a local GitLab instance running in Docker containers. It also covers how OAuth authentication works in this setup, how to add a course, run tests, and an overview of the project layout.
 
+## Install the developer skill
+
+The optional [`manytask-dev` skill](https://github.com/manytask/manytask/blob/main/skills/manytask-dev/SKILL.md) helps coding agents navigate the monorepo and choose tests. It follows the [Agent Skills specification](https://agentskills.io/specification). The instructions live in `SKILL.md` and `references/`. The optional `agents/openai.yaml` supplies a display name, summary, and suggested prompt for Codex.
+
+Choose a project directory that your agent reads. Copilot can reuse the same directory as Codex or Claude Code.
+
+| Agent | Project directory | How to use the skill |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/skills/) | `.agents/skills/` | Mention `$manytask-dev` in your prompt. |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `.claude/skills/` | Start your prompt with `/manytask-dev`. |
+| [GitHub Copilot](https://docs.github.com/en/copilot/concepts/customizations/agent-skills) | `.github/skills/`, `.agents/skills/`, or `.claude/skills/` | Describe the task, or select `/manytask-dev` in [VS Code chat](https://code.visualstudio.com/docs/copilot/customization/agent-skills). |
+
+### Link the skill in your checkout
+
+Run these commands once from the repository root in Bash or Zsh. From a subdirectory, run `cd "$(git rev-parse --show-toplevel)"` first. The example uses `.agents/skills` for Codex or Copilot. For another directory, substitute its path in both lines.
+
+```bash
+mkdir -p .agents/skills
+ln -s ../../skills/manytask-dev .agents/skills/
+```
+
+The relative link points to `skills/manytask-dev` in this checkout, so updates and branch switches take effect without copying files. If `ln` reports that `manytask-dev` already exists, inspect the existing entry before replacing it. On branches without the skill, the link has no target.
+
+Open the repository in your agent and try the following request.
+
+> Trace a checker report to PostgreSQL. Which tests should I run if I change the report payload?
+
+If your client does not follow symlinks, copy the entire `skills/manytask-dev` directory into the chosen directory instead. Refresh the copy when the skill changes.
+
+### Share the setup with a team
+
+Keep personal links local. To make the skill available on clone, a team can commit the relative links at `.agents/skills/manytask-dev` and `.claude/skills/manytask-dev` alongside the source directory. This requires a checkout that preserves symlinks and an agent that follows them. Copilot already searches both locations, so it needs no third link.
+
 ## Prerequisites
 
 Before starting development, ensure you have:
