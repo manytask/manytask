@@ -446,6 +446,39 @@ See the [selection rules](../06_reference/02_checker_yml.md#changes_detection) f
 See [Checker pipelines and plugins](08_checker_pipelines_and_plugins.md) and the
 [built-in plugin list](../06_reference/03_checker_plugins.md) for the available stages.
 
+## Calibrating C++ benchmarks
+
+Run the golden solutions on the same kind of worker that grades submissions.
+Use a fresh grading container with Firejail and a Ninja build configured in
+`/opt/course/build-relwithdebinfo`. Mount the private checkout separately.
+
+```bash
+checker benchmark . /opt/course --margin 0.30
+checker benchmark . /opt/course --task vector_add
+```
+
+By default, the command selects enabled tasks whose group has started and whose
+task pipeline has an active `cpp_run_benchmarks` stage. Repeat `--task` to select
+several by name. The checker reads task files, inherited parameters and stage
+arguments from the private checkout. It copies `allow_change` files and the
+task's `run.cpp`, when present, into the disposable second directory. Rebuild the
+image first if CMake targets or shared dependencies have changed.
+
+The command builds just the benchmark targets with `cpp_build` and runs them
+through `cpp_run_benchmarks`. Both `global.ref_dir` and `global.temp_dir` point to
+the second directory. Global setup, unrelated task stages and score reporting
+are skipped. Benchmark arguments must be resolvable without their outputs.
+
+For example, a golden mean of 0.100 seconds with a limit of 0.110 passes.
+The default margin recommends a limit of 0.130 seconds. Suggestions round up
+to three significant digits, leave lower bounds alone and never change grading
+or edit the checkout. Repeat a slow case across workers before updating
+`benchmark_values`. Investigate timeouts and failed correctness checks separately.
+
+Use the command as a required job before publishing. A failed build, failed
+benchmark, invalid selection or empty run exits with a nonzero status. The
+checker continues through the remaining benchmark tasks and lists failures.
+
 ## CI wiring
 
 Two pipelines, one per repository.
