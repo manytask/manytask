@@ -87,6 +87,8 @@ class SubmissionReport:
     verdict: SubmissionVerdict = SubmissionVerdict.OK
     score: int | None = None
     run_id: int | None = None
+    # Normalized input before applying the task maximum or rounding.
+    score_input: str | None = None
 
 
 @dataclass

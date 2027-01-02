@@ -24,7 +24,13 @@ score and grade and returns the existing task score, or zero when no score exist
 Accepted reports are stored with their verdict and submission and receipt times.
 Successful reports save the task score together with the history row. Reports require an existing enrollment.
 
-Version 1 reports add the form fields `contract_version=1` and `run_id`. The ID refers to a run
+For version 1 reports, the server compares the verdict and the original score input on retries.
+For `OK`, an integer such as `1` means one point, a multiplier such as `1.0` means the full task
+score, and omitting `score` requests the default maximum. These three inputs are distinct.
+Equivalent multipliers such as `0.5` and `0.50` match even if the maximum changes.
+Older records without the original input still use the stored points for comparison.
+
+To use version 1, send the form fields `contract_version=1` and `run_id`. The ID refers to a run
 registered by the trusted provider adapter. Each push and rerun has its own identity.
 A repeat of the same result for a run and task returns the original score and submission time.
 Conflicting results return HTTP 409. Legacy forms omit both fields and create a row for each accepted report.

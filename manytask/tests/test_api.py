@@ -1091,49 +1091,49 @@ def test_no_course_in_db(app):
     assert response.status_code == HTTPStatus.NOT_FOUND
 
 
-def test_process_score_no_score():
+def test_process_score_no_score() -> None:
     """Test when score is not in form_data"""
     form_data = {}
     task_score = 100
-    assert _process_score(form_data, task_score) is None
+    assert _process_score(form_data, task_score) == (task_score, "maximum")
 
 
-def test_process_score_integer():
+def test_process_score_integer() -> None:
     """Test when score is an integer string"""
     score_integer = 75
     form_data = {"score": str(score_integer)}
     task_score = 100
-    assert _process_score(form_data, task_score) == score_integer
+    assert _process_score(form_data, task_score) == (score_integer, "points:75")
 
 
-def test_process_score_float_multiplier():
+def test_process_score_float_multiplier() -> None:
     """Test when score is a float multiplier"""
     score_float = 0.8
     form_data = {"score": str(score_float)}
     task_score = 100
-    assert _process_score(form_data, task_score) == score_float * task_score
+    assert _process_score(form_data, task_score) == (score_float * task_score, "fraction:0.8")
 
 
-def test_process_score_zero():
+def test_process_score_zero() -> None:
     """Test when score is zero"""
     form_data = {"score": "0"}
     task_score = 100
-    assert _process_score(form_data, task_score) == 0
+    assert _process_score(form_data, task_score) == (0, "points:0")
 
 
-def test_process_score_negative_float_is_clamped():
+def test_process_score_negative_float_is_clamped() -> None:
     """Test when a fractional score is negative"""
     form_data = {"score": "-0.5"}
     task_score = 100
-    assert _process_score(form_data, task_score) == 0
+    assert _process_score(form_data, task_score) == (0, "fraction:-0.5")
 
 
-def test_process_score_negative_integer():
+def test_process_score_negative_integer() -> None:
     """Test when a final integer score is negative"""
     negative_score = -42
     form_data = {"score": str(negative_score)}
     task_score = 100
-    assert _process_score(form_data, task_score) == negative_score
+    assert _process_score(form_data, task_score) == (negative_score, "points:-42")
 
 
 def test_process_score_too_large():

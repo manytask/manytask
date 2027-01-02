@@ -430,6 +430,8 @@ class Submission(Base):
     verdict: Mapped[str] = mapped_column(default="OK", server_default="OK")
     # Reported points before deadline penalties; unavailable for non-OK reports.
     score: Mapped[Optional[int]]
+    # Versioned OK reports retain the original score kind and value for retries.
+    score_input: Mapped[str | None]
     applied_score: Mapped[Optional[int]]
     run_id: Mapped[int | None] = mapped_column(ForeignKey(SubmissionRun.id, ondelete="SET NULL"))
     response_score: Mapped[int | None]

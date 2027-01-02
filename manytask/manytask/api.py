@@ -481,11 +481,10 @@ def _process_submit_time(submit_time_str: str | None, now_with_timezone: datetim
     return submit_time
 
 
-def _process_score(form_data: dict[str, Any], task_score: int) -> int | None:
-    """Process and validate score from form data."""
+def _process_score(form_data: dict[str, Any], task_score: int) -> tuple[int, str]:
+    """Return points for grading and a normalized input for comparing retries."""
     if "score" not in form_data:
-        logger.debug("No score provided, will use default")
-        return None
+        return task_score, "maximum"
 
     score_str = form_data["score"]
     logger.debug("Raw score input: %s", sanitize_log_data(score_str))
@@ -493,17 +492,18 @@ def _process_score(form_data: dict[str, Any], task_score: int) -> int | None:
         min_score = 0.0
         max_score = 2.0
         if score_str.lstrip("+-").isdigit():
-            return int(score_str)
-        elif float(score_str) < min_score:
-            return 0
-        elif float(score_str) > max_score:
+            points = int(score_str)
+            return points, f"points:{points}"
+
+        fraction = float(score_str)
+        if fraction > max_score:
             abort(
                 HTTPStatus.BAD_REQUEST,
                 f"Reported `score` <{sanitize_log_data(score_str)}> is too large. Should be "
                 f"integer or float between {min_score} and {max_score}.",
             )
-        else:
-            return round(float(score_str) * task_score)
+        points = 0 if fraction < min_score else round(fraction * task_score)
+        return points, f"fraction:{fraction}"
     except ValueError:
         abort(HTTPStatus.BAD_REQUEST, f"Cannot parse `score` <{sanitize_log_data(score_str)}> to a number")
 
@@ -575,12 +575,10 @@ def report_score(course_name: str) -> ResponseReturnValue:
     )
 
     reported_score = None
+    score_input = None
     update_function = None
     if verdict is SubmissionVerdict.OK:
-        reported_score = _process_score(request.form, task.score)
-        if reported_score is None:
-            reported_score = task.score
-            logger.info("Got score=None; set max score for %s of %s", task.name, task.score)
+        reported_score, score_input = _process_score(request.form, task.score)
         update_function = functools.partial(
             _update_score,
             course,
@@ -596,7 +594,13 @@ def report_score(course_name: str) -> ResponseReturnValue:
             course.course_name,
             manytask_username,
             task.name,
-            SubmissionReport(submit_time=submit_time, verdict=verdict, score=reported_score, run_id=run_id),
+            SubmissionReport(
+                submit_time=submit_time,
+                verdict=verdict,
+                score=reported_score,
+                run_id=run_id,
+                score_input=score_input if run_id is not None else None,
+            ),
             update_function,
         )
     except NoResultFound:
