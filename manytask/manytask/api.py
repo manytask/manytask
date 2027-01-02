@@ -51,6 +51,7 @@ from pydantic import BaseModel
 from .course import DEFAULT_TIMEZONE, Course, CourseStatus, get_current_time
 from .main import CustomFlask
 from .models import ROLE_PROGRAM_MANAGER
+from .submission_contract import SubmissionConflict, SubmissionScopeError
 from .utils.database import get_database_table_data
 from .utils.generic import (
     check_course_creation_namespace_permission,
@@ -507,6 +508,19 @@ def _process_score(form_data: dict[str, Any], task_score: int) -> int | None:
         abort(HTTPStatus.BAD_REQUEST, f"Cannot parse `score` <{sanitize_log_data(score_str)}> to a number")
 
 
+def _get_report_run_id() -> int | None:
+    version = request.form.get("contract_version")
+    run_id = request.form.get("run_id")
+    if version is None and run_id is None:
+        return None
+    if version != "1" or run_id is None or not run_id.isascii() or not run_id.isdigit() or len(run_id) > 10:
+        abort(HTTPStatus.BAD_REQUEST, "Versioned reports require contract_version=1 and a run_id")
+    value = int(run_id)
+    if not 0 < value < 2**31:
+        abort(HTTPStatus.BAD_REQUEST, "Invalid run_id")
+    return value
+
+
 @bp.post("/report")
 @requires_token
 @requires_ready
@@ -521,6 +535,7 @@ def report_score(course_name: str) -> ResponseReturnValue:
             f"Cannot update score: course '{sanitize_log_data(course_name)}' is already finished.",
         )
 
+    run_id = _get_report_run_id()
     rms_user, course, task, group = _validate_and_extract_params(
         request.form, app.rms_api, app.storage_api, course.course_name
     )
@@ -559,14 +574,6 @@ def report_score(course_name: str) -> ResponseReturnValue:
         check_deadline,
     )
 
-    result: dict[str, Any] = {
-        "user_id": rms_user.id,
-        "username": manytask_username,
-        "task": task.name,
-        "verdict": verdict.value,
-        "commit_time": submit_time.isoformat(sep=" "),
-        "submit_time": submit_time.isoformat(sep=" "),
-    }
     reported_score = None
     update_function = None
     if verdict is SubmissionVerdict.OK:
@@ -585,21 +592,33 @@ def report_score(course_name: str) -> ResponseReturnValue:
             allow_reduction=allow_reduction,
         )
     try:
-        final_score = app.storage_api.store_submission(
+        receipt = app.storage_api.store_submission(
             course.course_name,
             manytask_username,
             task.name,
-            SubmissionReport(submit_time=submit_time, verdict=verdict, score=reported_score),
+            SubmissionReport(submit_time=submit_time, verdict=verdict, score=reported_score, run_id=run_id),
             update_function,
         )
     except NoResultFound:
         return _student_not_enrolled_response()
+    except SubmissionScopeError as error:
+        abort(HTTPStatus.FORBIDDEN, str(error))
+    except SubmissionConflict as error:
+        abort(HTTPStatus.CONFLICT, str(error))
 
-    result["score"] = final_score
-    if verdict is not SubmissionVerdict.OK:
+    result: dict[str, Any] = {
+        "user_id": rms_user.id,
+        "username": manytask_username,
+        "task": task.name,
+        "verdict": receipt.verdict.value,
+        "score": receipt.score,
+        "commit_time": receipt.submit_time.isoformat(sep=" "),
+        "submit_time": receipt.submit_time.isoformat(sep=" "),
+    }
+    if verdict is not SubmissionVerdict.OK or not receipt.inserted:
         return result, HTTPStatus.OK
 
-    logger.info("Stored final_score=%s for user=%s, task=%s", final_score, manytask_username, task.name)
+    logger.info("Stored final_score=%s for user=%s, task=%s", receipt.score, manytask_username, task.name)
 
     # Recalculate and save student's final grade after score update
     try:

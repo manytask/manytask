@@ -62,7 +62,7 @@ def _course_template_profile_paths(profile_dir: Path) -> list[Path]:
         relative_parts = path.relative_to(profile_dir).parts
         if any(part.startswith(".") or part == "__pycache__" for part in relative_parts[:-1]):
             continue
-        if path.name.startswith(".") and path.name not in {".group.yml", ".task.yml"}:
+        if path.name.startswith(".") and path.name not in {".group.yml", ".task.yml", ".tasks.yml"}:
             continue
         if path.suffix in {".pyc", ".pyo"}:
             continue
@@ -242,6 +242,8 @@ class GitLabApi(RmsApi, AuthApi):
             if exc.response_code != HTTPStatus.NOT_FOUND:
                 raise
         else:
+            if project.path_with_namespace != course_public_repo:
+                raise RmsApiException("GitLab redirected the reserved public path to another project")
             logger.info("Project %s already exists", course_public_repo)
             if project.merge_requests_access_level != "disabled" or project.public_jobs:
                 project.merge_requests_access_level = "disabled"
@@ -638,7 +640,7 @@ class GitLabApi(RmsApi, AuthApi):
                 groups = self._gitlab.groups.list(get_all=True, search=course_slug)
 
             for group in groups:
-                if course_slug in {group.name, group.path}:
+                if group.path == course_slug and group.parent_id == parent_group_id:
                     logger.warning("The course group already exists for %s", course_slug)
                     return group.id
 
